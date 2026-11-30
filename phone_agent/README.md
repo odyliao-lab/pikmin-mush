@@ -1,19 +1,17 @@
 # Pikmin Scanner Agent
 
-Generic2.2.18 is a candidate for the [empty recovery contract](../docs/EMPTY_RECOVERY_CONTRACT.md),
-not a scoped-device rollout. Installed2.2.17 pending telemetry and its protected
-upload/auth functions remain the deployment baseline until separate device gates pass.
+台中 2026-12-01 的部署為 158.1／Hunter158.1-r1-large-giant，保留各台原 scoped Agent2.2.18、帳戶、憑證與上傳狀態；驗收見 [台中158.1紀錄](../docs/FLEET_1581_VALIDATION_2026-12-01.md)。Generic2.2.18 的功能推廣另依 [empty recovery contract](../docs/EMPTY_RECOVERY_CONTRACT.md) 執行。
 
 Root Android常駐掃描Agent，接受雲端逐點派工、等待遊戲native刷新、增量上傳TSV並回報ACK。實體手機與MuMu共用協定，部署配置與上傳實作仍逐台保留。
 
-文件審視：2026-11-12。這是開發與操作入口，並非即時裝置健康報告。
+版本驗收入口更新：2026-12-01。這是開發與操作入口，並非即時裝置健康報告。
 
 ## 版本與驗收範圍
 
-- repo `agent.sh` 候選預設回報 **2.2.17**，在2.2.16尺寸與ACK政策上提供待上傳byte數遙測；無法可靠計算時不回報，站端保留未知狀態。正式裝置需逐台移植及驗證，不能以repo版本推論已部署；獨立Hunter為157.0-r2-large-giant，見 [尺寸政策](../docs/LARGE_GIANT_ONLY_POLICY_2026-11-12.md)。原APK簽署及native指紋見 [157候選紀錄](../docs/FLEET_157_CANDIDATE_2026-11-09.md)。
+- repo `agent.sh` 候選預設回報 **2.2.18**，包含待上傳byte數遙測及empty recovery候選行為；無法可靠計算時不回報，站端保留未知狀態。正式裝置需逐台移植及驗證，不能以repo版本推論已部署；台中使用Hunter158.1-r1-large-giant，保留 [尺寸政策](../docs/LARGE_GIANT_ONLY_POLICY_2026-11-12.md)。APK簽署及native指紋見 [158.1候選紀錄](../docs/FLEET_1581_CANDIDATE_2026-11-30.md)。
 - 竹北Aquarius／Sagittarius保留scoped2.2.14，Capricorn保留scoped2.2.13與既有刷新／冷啟政策；三台有至少3個不同新正式目標的完整鏈證據，見 [竹北157紀錄](../docs/ZHUBEI_157_VALIDATION_2026-11-09.md)。不能以repo版本推論每台都已覆蓋更新。
-- 台中逐台狀態與登入阻擋見 [157機隊紀錄](../docs/FLEET_157_VALIDATION_2026-11-09.md)。短驗不等於24小時穩定、全部提示或自然冷啟恢復驗收。
-- `config.example` 的 `MODULE_VERSION=156.0`、`primary` 及部分註解仍為歷史範例，Agent無設定時另有舊版fallback；它們不是157正式配置。沿用有效裝置config，按實裝Hunter設定MODULE_VERSION；GAME_VERSION由 `runtime-version.sh` 查實際安裝，不能改標籤假裝相容。Magisk的 `module.prop` 也不代表Agent腳本回報版本。
+- 台中逐台158.1驗收與公告修復見 [158.1機隊紀錄](../docs/FLEET_1581_VALIDATION_2026-12-01.md)。短驗不等於24小時穩定、全部提示或自然冷啟恢復驗收。
+- `config.example` 的 `MODULE_VERSION=156.0`、`primary` 及部分註解仍為歷史範例，Agent無設定時另有舊版fallback；它們不是本次正式配置。沿用有效裝置config，按實裝Hunter設定MODULE_VERSION；GAME_VERSION由 `runtime-version.sh` 查實際安裝，不能改標籤假裝相容。Magisk的 `module.prop` 也不代表Agent腳本回報版本。
 - 網站成對版本清單與最低Agent版本以 [metrics.ts](../site/lib/metrics.ts) 為準；支援清單不代替裝置APK／ELF／metadata驗證。
 
 ## 資料與完成判定

@@ -6,23 +6,23 @@ Pikmin Bloom 蘑菇全球掃描、集中排程與公開地圖系統。Root Andro
 - Native 建置使用本機 ASCII 路徑的乾淨工作副本；以當前環境核對 repo 與工具位置，不沿用舊電腦的固定路徑。
 
 > [!IMPORTANT]
-> 目前候選與部署基準為 **Pikmin Bloom 157.0／versionCode 1793360009、Hunter157.0-r1**。精確APK簽章、ELF／metadata與發行包雜湊見 [157候選紀錄](docs/FLEET_157_CANDIDATE_2026-11-09.md)。Native保留152–156.1獨立版本保護；網站仍接受其支援清單內的舊版成對回報，不代表每個舊版都重新完成當次實機驗收。MuMu x86_64透過NativeBridge執行ARM64遊戲，不是原生x86遊戲相容證明。
+> 台中本次部署基準為 **Pikmin Bloom 158.1／versionCode 1795053102、Hunter158.1-r1-large-giant**。精確 APK 簽章、ELF／metadata 與發行包雜湊見 [158.1 候選紀錄](docs/FLEET_1581_CANDIDATE_2026-11-30.md)。Native 保留既有 152–157 獨立版本保護；網站接受支援清單內的舊版成對回報。MuMu x86_64 透過 NativeBridge 執行 ARM64 遊戲。
 
-竹北先前的 156.1 三台驗收與 guest-only 備份修正記錄見 `docs/ZHUBEI_1561_VALIDATION_2026-11-06.md`；此為歷史版本驗收，不取代目前 157 文件。
+竹北先前的 156.1 三台驗收與 guest-only 備份修正記錄見 `docs/ZHUBEI_1561_VALIDATION_2026-11-06.md`；此為歷史版本驗收，竹北不在本次台中 158.1 更新範圍。
 
 ## 目前狀態
 
 開發中（尚未部署／啟用）：[台中唯一 dispatcher 的持久協調與全域批次／回程查核](docs/TAICHUNG_DISPATCH_COORDINATION_2026-10-23.md)。預設保留既有行為；正式切換與 Agent 端對端驗收仍待另行核准，不新增 scheduler。
 
-文件審視日期：2026-11-12。架構為「Android自主Agent＋雲端逐點派工」，包含實體手機與MuMu模擬器。以下是最近的**版本驗收紀錄**，不是即時健康或在線台數：
+版本與建置入口更新：2026-12-01。架構為「Android自主Agent＋雲端逐點派工」，包含實體手機與MuMu模擬器。以下是最近的**版本驗收紀錄**，不是即時健康或在線台數：
 
-| 群組 | 已記錄成員 | 157驗收與限制 |
+| 群組 | 已記錄成員 | 版本驗收與限制 |
 | --- | --- | --- |
-| 台中手機 | Aries、Cancer、Leo、Libra | 已有新非零掃描／上傳鏈；Cancer另通過自動冷啟回地圖與至少3個新非零目標 |
-| 台中MuMu | Gemini、Taurus、Virgo | 三台均已安裝157/Hunter157.0-r1；11/9紀錄中Gemini仍待使用者選擇Google帳戶、維護暫停，Taurus／Virgo有非零資料；後續提示修正不等於解除登入阻擋 |
+| 台中手機 | Aries、Cancer、Leo、Libra | 158.1／Hunter158.1-r1-large-giant，各有至少3個新非零正式目標、上傳接受與ACK完成證據；保留原scoped Agent2.2.18 |
+| 台中MuMu | Gemini、Taurus、Virgo | 158.1／Hunter158.1-r1-large-giant，各有至少3個新非零正式目標；原scoped Agent2.2.18與既有辨識器保留，加入受限的手搖鈴公告辨識 |
 | 竹北MuMu | Aquarius、Sagittarius、Capricorn | 三台均完成至少3個不同新正式目標的native→非零TSV→上傳接受→站端ACK；Aquarius／Sagittarius保留scoped Agent2.2.14，Capricorn保留2.2.13及原刷新／冷啟政策 |
 
-詳細證據與未完成項見 [台中157紀錄](docs/FLEET_157_VALIDATION_2026-11-09.md)、[竹北157紀錄](docs/ZHUBEI_157_VALIDATION_2026-11-09.md)。24小時耐久、全提示與自然冷啟恢復仍不得以短驗代替。Scorpio及獨立控制中心專案不列入正式掃描部署。
+詳細證據與未完成項見 [台中158.1紀錄](docs/FLEET_1581_VALIDATION_2026-12-01.md)、[竹北157紀錄](docs/ZHUBEI_157_VALIDATION_2026-11-09.md)。24小時耐久、全提示與自然冷啟恢復仍不得以短驗代替。Scorpio及獨立控制中心專案不列入正式掃描部署。
 
 實體手機的日常掃描不依賴Windows、USB、ADB、固定IP或同一Wi-Fi；MuMu必須保持所屬Windows主機與instance運行。所有維修先依 [模擬器維護手冊](docs/EMULATOR_ACCESS_RUNBOOK.md) 重新核對身分與專屬通道，不能照搬跨主機instance／ADB端點或歷史PID。
 
@@ -84,7 +84,7 @@ Pikmin Bloom 蘑菇全球掃描、集中排程與公開地圖系統。Root Andro
 ```mermaid
 flowchart LR
   subgraph Android[Root Android Agent]
-    Game[Pikmin Bloom 157.0] <--> Hook[Zygisk native hook]
+    Game[Pikmin Bloom 158.1] <--> Hook[Zygisk native hook]
     Hook <--> Files[teleport.txt / mushrooms.tsv]
     Files <--> Agent[phone_agent 常駐服務]
   end
@@ -113,7 +113,7 @@ flowchart LR
 
 | 路徑 | 用途 |
 | --- | --- |
-| `module/cpp/` | Pikmin 152–157 獨立簽章保護、Zygisk hook、定位與 TSV 寫入原始碼 |
+| `module/cpp/` | Pikmin 獨立版本簽章保護、Zygisk hook、定位與 TSV 寫入原始碼 |
 | `module/build-dual-abi.ps1` | Android NDK ARM64／x86_64 建置 |
 | `module/package-module.ps1` | Magisk ZIP 建立與路徑驗證 |
 | `phone_agent/` | Android Agent、開機服務、復原與 virtual display 工具 |
@@ -148,12 +148,12 @@ npm test
 
 ### Native 模組
 
-需求：Windows PowerShell、Android NDK r27d、CMake、Ninja、Google Platform-Tools、已 root 並啟用 Magisk／Zygisk 的 Android，以及精確的 157.0／1793360009 遊戲 build。建置前核對當前工作副本與工具路徑；舊電腦的固定路徑不是新環境已具備工具的證據。
+需求：Windows PowerShell、Android NDK r27d、CMake、Ninja、Google Platform-Tools、已 root 並啟用 Magisk／Zygisk 的 Android，以及精確的 158.1／1795053102 遊戲 build。建置前核對當前工作副本與工具路徑；舊電腦的固定路徑不是新環境已具備工具的證據。
 
 ```powershell
 # 從目前乾淨 repo 根目錄執行
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\module\build-dual-abi.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\module\package-module.ps1 -GameVersion 157.0 -GameVersionCode 1793360009 -ModuleRevision r1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\module\package-module.ps1 -GameVersion 158.1 -GameVersionCode 1795053102 -ModuleRevision r1-large-giant
 ```
 
 請勿用 Windows `Compress-Archive` 自製 Magisk ZIP；一律使用專案 packaging script，確保 ZIP 內 `zygisk/` 路徑正確。腳本的歷史預設仍為152，不能省略版本參數。
@@ -168,7 +168,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\module\package-module.
 > [!CAUTION]
 > 方案需要 root、Magisk、Zygisk，並會讀取遊戲私有檔案、注入遊戲程序和覆寫定位。請自行評估遊戲服務條款、帳號與裝置風險。
 
-1. 確認實際 ABI、Magisk／Zygisk、遊戲版本 **157.0／1793360009**、APK 簽章及對應 native 指紋。
+1. 確認實際 ABI、Magisk／Zygisk、遊戲版本 **158.1／1795053102**、APK 簽章及對應 native 指紋。
 2. 任何變更前先驗證guest／裝置內root-only完整備份；在無未決ACK且已上傳的安全邊界停止唯一原Agent。
 3. 就地更新已驗證的遊戲與Hunter；安裝 `module/pikmin_hunter.zip` 或更新native `.so` 後必須重啟該Android裝置／guest，不重啟整台Windows主機。
 4. 僅新節點需在後台建立獨立Agent，將一次性ID／token寫入裝置私有config／token。既有節點保留原身分、帳戶、憑證與地區資格，不重建節點。
@@ -236,6 +236,6 @@ Discord 通知服務是獨立 repo／獨立排程，使用控制器認證查詢�
 7. `WORKLOG.md`、`DEV_HISTORY.md`、`DESIGN_autoscan.md`、`HOOK_TARGETS.md`：歷史決策與除錯。
 8. [有界產能基線報表候選](docs/FLEET_BASELINE_REPORT_CONTRACT.md)：去重、晚到資料、輪次與wall-time的唯讀補充報表；預設停用的SELECT／API候選已完成[本機workerd／D1效能與記憶體驗證](docs/FLEET_BASELINE_PROFILE_2026-11-16.md)，正式站端驗收待補，未發布或啟用擴區／取樣預算。
 
-後續待驗：157長時間耐久與自然冷啟恢復、逐機提示覆蓋、receipt-v1實機canary及配置推廣。allocation shadow與dispatcher協調的未啟用功能，須各自完成文件規定的觀測與核准；活動金盆持續依可追溯來源補充，場館參考與精確遊戲GPS分開標示。
+後續待驗：158.1長時間耐久與更完整的自然冷啟覆蓋、逐機提示覆蓋、receipt-v1實機canary及配置推廣。allocation shadow與dispatcher協調的未啟用功能，須各自完成文件規定的觀測與核准；活動金盆持續依可追溯來源補充，場館參考與精確遊戲GPS分開標示。
 
 本專案是非官方研究與個人維運工具，與 Niantic 或 Nintendo 無關。
