@@ -74,4 +74,7 @@ jobs:
           python3 phone_agent/tests/ui-probe-test.py /tmp/ui-probe
           cc -O2 -Wall -Wextra -Werror phone_agent/popup-probe.c -o /tmp/popup-probe
           python3 phone_agent/tests/popup-probe-test.py /tmp/popup-probe
+          cc -O2 -Wall -Wextra -Werror -DPIKMIN_1581_ANNOUNCEMENT phone_agent/popup-probe.c -o /tmp/popup-1581-notice
+          python3 phone_agent/tests/popup-1581-notice-test.py /tmp/popup-1581-notice
+          bash phone_agent/tests/scoped-popup-fallback-test.sh
           python3 phone_agent/tests/popup-package-test.py

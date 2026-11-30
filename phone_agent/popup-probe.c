@@ -12,7 +12,11 @@ typedef struct {
     const PopupSample *frame, *text, *button;
     size_t frame_count, text_count, button_count;
 } PopupTemplate;
+#ifdef PIKMIN_1581_ANNOUNCEMENT
+#include "popup-templates-1581.h"
+#else
 #include "popup-templates.h"
+#endif
 
 static int matches(const unsigned char *pixels, uint32_t width, uint32_t height,
                    const PopupSample *samples, size_t count, int dy) {
@@ -50,8 +54,10 @@ int main(int argc, char **argv) {
         const PopupTemplate *t = &popup_templates[i];
         if (t->width != (int)h[0]) continue;
         /* These local variants have only been calibrated at this exact height. */
+#ifndef PIKMIN_1581_ANNOUNCEMENT
         if ((t->text == p26_text || t->text == p27_text || t->text == p36_text) &&
             t->height != (int)h[1]) continue;
+#endif
         int fixed = !strcmp(t->kind, "dashboard") ||
                     !strcmp(t->kind, "recap") || !strcmp(t->kind, "recapmood") ||
                     !strcmp(t->kind, "announcement");
