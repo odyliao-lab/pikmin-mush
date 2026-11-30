@@ -448,6 +448,8 @@ void il2cpp_dump(const char *outDir) {
 #define TARGET_PIKMIN_1561_VERSION_CODE 1793076318
 #define TARGET_PIKMIN_157_VERSION "157.0"
 #define TARGET_PIKMIN_157_VERSION_CODE 1793360009
+#define TARGET_PIKMIN_1581_VERSION "158.1"
+#define TARGET_PIKMIN_1581_VERSION_CODE 1795053102
 // 152.0 retains the MapManager registration callback that receives the
 // MapPoiBlocker instances used by the scanner.  MapObjectManager has a distinct
 // two-argument UI registration method, but it is not the callback that
@@ -487,6 +489,10 @@ void il2cpp_dump(const char *outDir) {
 #define RVA157_MapObjectManager_RegisterMapObject 0x5B87ED0
 #define RVA157_LocationController_Update 0x732957C
 #define RVA157_SetOverride 0x732A0DC
+// 158.1/1795053102 signed ARM64 input; executable PT_LOAD delta 0x4000.
+#define RVA1581_MapObjectManager_RegisterMapObject 0x60A0FF8
+#define RVA1581_LocationController_Update 0x7B971E8
+#define RVA1581_SetOverride 0x7B979AC
 
 static const uint8_t SIG_RegisterMapObject[] = {
     0xFE, 0x67, 0xBC, 0xA9, 0xF8, 0x5F, 0x01, 0xA9,
@@ -548,6 +554,27 @@ static const uint8_t SIG157_Override[] = {
     0xF6, 0x57, 0x05, 0xA9, 0xF4, 0x4F, 0x06, 0xA9,
     0xB5, 0x10, 0x04, 0xD0, 0xF4, 0x03, 0x01, 0xAA,
     0xF3, 0x03, 0x00, 0xAA, 0xA8, 0xE6, 0x5E, 0x39
+};
+
+
+// Independently guarded 158.1 entrypoints; never reuse an older profile.
+static const uint8_t SIG1581_Register[] = {
+    0xFE, 0x0F, 0x1D, 0xF8, 0xF6, 0x57, 0x01, 0xA9,
+    0xF4, 0x4F, 0x02, 0xA9, 0x01, 0x03, 0x00, 0xB4,
+    0xF3, 0x03, 0x01, 0xAA, 0xF4, 0x03, 0x00, 0xAA,
+    0xE0, 0x03, 0x01, 0xAA, 0xE1, 0x03, 0x1F, 0xAA,
+};
+static const uint8_t SIG1581_Update[] = {
+    0xFF, 0xC3, 0x02, 0xD1, 0xE8, 0x3B, 0x00, 0xFD,
+    0xFE, 0x5F, 0x08, 0xA9, 0xF6, 0x57, 0x09, 0xA9,
+    0xF4, 0x4F, 0x0A, 0xA9, 0x55, 0xD0, 0x3B, 0xD5,
+    0xD4, 0x34, 0x04, 0x90, 0xF3, 0x03, 0x00, 0xAA,
+};
+static const uint8_t SIG1581_Override[] = {
+    0xFF, 0xC3, 0x01, 0xD1, 0xFE, 0x23, 0x00, 0xF9,
+    0xF6, 0x57, 0x05, 0xA9, 0xF4, 0x4F, 0x06, 0xA9,
+    0xD5, 0x34, 0x04, 0x90, 0xF4, 0x03, 0x01, 0xAA,
+    0xF3, 0x03, 0x00, 0xAA, 0xA8, 0xCE, 0x56, 0x39,
 };
 
 static bool target_signature_matches(const void *target, const uint8_t *expected,
@@ -1065,6 +1092,9 @@ void install_hooks(const char *game_data_dir) {
     void *target157 = (void *) (il2cpp_base + RVA157_MapObjectManager_RegisterMapObject);
     void *update157 = (void *) (il2cpp_base + RVA157_LocationController_Update);
     void *override157 = (void *) (il2cpp_base + RVA157_SetOverride);
+    void *target1581 = (void *) (il2cpp_base + RVA1581_MapObjectManager_RegisterMapObject);
+    void *update1581 = (void *) (il2cpp_base + RVA1581_LocationController_Update);
+    void *override1581 = (void *) (il2cpp_base + RVA1581_SetOverride);
     const bool is152 =
         target_signature_matches(target152, SIG_RegisterMapObject,
                                  sizeof(SIG_RegisterMapObject)) &&
@@ -1114,19 +1144,23 @@ void install_hooks(const char *game_data_dir) {
                                  sizeof(SIG157_Update)) &&
         target_signature_matches(override157, SIG157_Override,
                                  sizeof(SIG157_Override));
-    if (!is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157) {
+    const bool is1581 = !is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157 &&
+        target_signature_matches(target1581, SIG1581_Register, sizeof(SIG1581_Register)) &&
+        target_signature_matches(update1581, SIG1581_Update, sizeof(SIG1581_Update)) &&
+        target_signature_matches(override1581, SIG1581_Override, sizeof(SIG1581_Override));
+    if (!is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157 && !is1581) {
         LOGE("[HOOK] no supported Pikmin profile matched; refusing hooks");
         return;
     }
-    void *target = is157 ? target157 : (is1561 ? target1561 : (is156 ? target156 : (is155 ? target155 : (is152 ? target152 : (is153 ? target153 : target154)))));
-    void *upd = is157 ? update157 : (is1561 ? update1561 : (is156 ? update156 : (is155 ? update155 : (is152 ? update152 : (is153 ? update153 : update154)))));
-    void *set_override = is157 ? override157 : (is1561 ? override1561 : (is156 ? override156 : (is155 ? override155 : (is152 ? override152 : (is153 ? override153 : override154)))));
-    const char *profile_version = is157 ? TARGET_PIKMIN_157_VERSION : (is1561 ? TARGET_PIKMIN_1561_VERSION : (is156 ? TARGET_PIKMIN_156_VERSION :
+    void *target = is1581 ? target1581 : (is157 ? target157 : (is1561 ? target1561 : (is156 ? target156 : (is155 ? target155 : (is152 ? target152 : (is153 ? target153 : target154))))));
+    void *upd = is1581 ? update1581 : (is157 ? update157 : (is1561 ? update1561 : (is156 ? update156 : (is155 ? update155 : (is152 ? update152 : (is153 ? update153 : update154))))));
+    void *set_override = is1581 ? override1581 : (is157 ? override157 : (is1561 ? override1561 : (is156 ? override156 : (is155 ? override155 : (is152 ? override152 : (is153 ? override153 : override154))))));
+    const char *profile_version = is1581 ? TARGET_PIKMIN_1581_VERSION : (is157 ? TARGET_PIKMIN_157_VERSION : (is1561 ? TARGET_PIKMIN_1561_VERSION : (is156 ? TARGET_PIKMIN_156_VERSION :
         (is155 ? TARGET_PIKMIN_155_VERSION : (is152 ? TARGET_PIKMIN_152_VERSION :
-        (is153 ? TARGET_PIKMIN_153_VERSION : TARGET_PIKMIN_154_VERSION)))));
-    const int profile_version_code = is157 ? TARGET_PIKMIN_157_VERSION_CODE : (is1561 ? TARGET_PIKMIN_1561_VERSION_CODE : (is156 ? TARGET_PIKMIN_156_VERSION_CODE :
+        (is153 ? TARGET_PIKMIN_153_VERSION : TARGET_PIKMIN_154_VERSION))))));
+    const int profile_version_code = is1581 ? TARGET_PIKMIN_1581_VERSION_CODE : (is157 ? TARGET_PIKMIN_157_VERSION_CODE : (is1561 ? TARGET_PIKMIN_1561_VERSION_CODE : (is156 ? TARGET_PIKMIN_156_VERSION_CODE :
         (is155 ? TARGET_PIKMIN_155_VERSION_CODE : (is152 ? TARGET_PIKMIN_152_VERSION_CODE :
-        (is153 ? TARGET_PIKMIN_153_VERSION_CODE : TARGET_PIKMIN_154_VERSION_CODE)))));
+        (is153 ? TARGET_PIKMIN_153_VERSION_CODE : TARGET_PIKMIN_154_VERSION_CODE))))));
     LOGI("[HOOK] verified Pikmin %s (%d) libil2cpp signatures",
          profile_version, profile_version_code);
     snprintf(g_mush_path, sizeof(g_mush_path), "%s/files/mushrooms.tsv", game_data_dir);
@@ -1135,7 +1169,7 @@ void install_hooks(const char *game_data_dir) {
     snprintf(g_native_ready_path, sizeof(g_native_ready_path), "%s/files/native.ready", game_data_dir);
     unlink(g_native_ready_path);
     g_native_version=profile_version;
-    if (is155 || is156 || is1561 || is157) {
+    if (is155 || is156 || is1561 || is157 || is1581) {
         char path[512];
         snprintf(path,sizeof(path),"%s/files/scanner-render-fps.txt",game_data_dir);
         FILE *f=fopen(path,"r");
@@ -1157,7 +1191,7 @@ void install_hooks(const char *game_data_dir) {
     } else {
         A64HookFunction(target, (void *) hooked_MapObjectManagerRegisterMapObject,
                         (void **) &orig_MapObjectManagerRegisterMapObject);
-        LOGI("[HOOK] 153/154/155/156/156.1/157 MapObjectManager hook installed, orig=%p",
+        LOGI("[HOOK] 153/154/155/156/156.1/157/158.1 MapObjectManager hook installed, orig=%p",
              (void *) orig_MapObjectManagerRegisterMapObject);
         pthread_t map_hook_thread;
         pthread_create(&map_hook_thread, nullptr,
