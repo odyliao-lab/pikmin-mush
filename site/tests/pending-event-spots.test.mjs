@@ -12,18 +12,14 @@ const out={};new Function('exports',ts.transpileModule(source,{compilerOptions:{
 const located=new Function('return '+html.match(/const located=(.*?);const gps=/)[1])();
 const gps=new Function('located','return '+html.match(/const gps=(.*?);const source=/)[1])(located);
 
-test('pending venues remain searchable records without fake map or GPS coordinates',()=>{
+test('the catalogue has unique IDs and pending venues never receive fake GPS coordinates',()=>{
  assert.equal(notices.length,4);
  assert.equal(out.EVENT_SPOT_SEED.length,91);
  assert.equal(new Set([...out.EVENT_SPOT_SEED,...notices].map(s=>s.id)).size,95);
- const pending=notices.filter(s=>!located(s));
- assert.equal(pending.length,1);
- for(const s of pending){
-  assert.equal(s.lat,null);assert.equal(s.lng,null);
-  assert.equal(located(s),false);assert.equal(gps(s),'座標待確認');
-  assert.match(s.source_url,/^https:\/\/(www\.)?pikminbloom\.com\//);
- }
- assert.equal([...out.EVENT_SPOT_SEED,...notices].filter(located).length,94);
+ assert.equal([...out.EVENT_SPOT_SEED,...notices].filter(located).length,95);
+ const pending={lat:null,lng:null};
+ assert.equal(located(pending),false);
+ assert.equal(gps(pending),'座標待確認');
  assert.equal(located({lat:0,lng:null}),false);
  assert.equal(located({lat:'37.5',lng:'127.1'}),false);
 });
@@ -65,7 +61,14 @@ test('shared GPS updates preserve IDs, official periods and separate Nintendo po
  assert.equal(jamsil.startAt,Date.parse('2026-11-13T10:30:00+09:00')/1000);
  assert.equal(jamsil.endAt,Date.parse('2026-11-22T20:30:00+09:00')/1000);
  assert.equal(outdoor.start_at,null);assert.match(outdoor.period_note,/2026\/11\/13–12\/27/);
- assert.equal(popup.lat,null);assert.equal(popup.lng,null);assert.match(popup.period_note,/2026\/12\/01–12\/27/);
+ assert.equal(gps(popup),'1.2643194,103.8220681');
+ assert.notEqual(gps(popup),gps(outdoor));
+ assert.equal(popup.verification_status,'community');
+ assert.match(popup.name,/VivoCity 2.*中央廣場/);
+ assert.match(popup.period_note,/2026\/12\/01–12\/27/);
+ assert.match(popup.reward_summary,/紅色照片鈕扣徽章金色花苗 1 株、明信片 1 張、活動布章 1 枚（布章為社群回報）/);
+ assert.match(popup.coordinate_note,/座標由使用者提供/);
+ assert.match(popup.source_url,/^https:\/\/pikminbloom\.com\//);
  for(const s of [jamsil,outdoor]){
   assert.equal(s.verificationStatus??s.verification_status,'community');
   assert.match(s.coordinateNote??s.coordinate_note,/water0129/);
