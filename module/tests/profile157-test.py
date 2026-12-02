@@ -96,8 +96,8 @@ for version in ('152', '153', '154', '155', '156', '1561'):
         expected = signature(sig)
         matches.append(mapped_bytes(address, len(expected))[1] == expected)
     assert not all(matches), '157 misidentified as '+version
-assert 'if (!is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157 && !is1581)' in source
+assert 'if (!is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157 && !is1581 && !is159)' in source
 assert 'const bool is157 = !is152 && !is153 && !is154 && !is155 && !is156 && !is1561 &&' in source
 assert 'TARGET_PIKMIN_157_VERSION_CODE 1793360009' in source
-assert 'if (is155 || is156 || is1561 || is157 || is1581)' in source
+assert 'if (is155 || is156 || is1561 || is157 || is1581 || is159)' in source
 print('157 exact inputs / consumed layouts / old-profile exclusion / fail-closed passed')
