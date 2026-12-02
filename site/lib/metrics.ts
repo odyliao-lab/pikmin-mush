@@ -1,6 +1,6 @@
 import { runtime } from "./cloud";
 
-export const SUPPORTED_GAME_VERSIONS = ["149.0", "150.0", "151.0", "152.0", "153.0", "154.0", "155.0", "156.0", "156.1", "157.0", "158.1"] as const;
+export const SUPPORTED_GAME_VERSIONS = ["149.0", "150.0", "151.0", "152.0", "153.0", "154.0", "155.0", "156.0", "156.1", "157.0", "158.1", "159.0"] as const;
 export const REQUIRED_GAME_VERSION = "158.1";
 export const MIN_AGENT_VERSION = "2.0.0";
 export const EXPECTED_MODULE_VERSION = "158.1";
