@@ -14,9 +14,9 @@ const gps=new Function('located','return '+html.match(/const gps=(.*?);const sou
 
 test('the catalogue has unique IDs and pending venues never receive fake GPS coordinates',()=>{
  assert.equal(notices.length,4);
- assert.equal(out.EVENT_SPOT_SEED.length,91);
- assert.equal(new Set([...out.EVENT_SPOT_SEED,...notices].map(s=>s.id)).size,95);
- assert.equal([...out.EVENT_SPOT_SEED,...notices].filter(located).length,95);
+ assert.equal(out.EVENT_SPOT_SEED.length,99);
+ assert.equal(new Set([...out.EVENT_SPOT_SEED,...notices].map(s=>s.id)).size,103);
+ assert.equal([...out.EVENT_SPOT_SEED,...notices].filter(located).length,103);
  const pending={lat:null,lng:null};
  assert.equal(located(pending),false);
  assert.equal(gps(pending),'座標待確認');

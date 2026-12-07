@@ -125,7 +125,31 @@ const tokaidoSpot = (id: string, name: string, [lat, lng]: readonly [number, num
   lastVerifiedAt: seconds("2026-11-20T00:00:00+08:00"),
 });
 
+const hakodateMiniWalk = (id: string, venue: string, lat: number, lng: number, decor?: string) => permanent({
+  id: `jp-hakodate-motomachi-mini-walk-${id}`, country: "日本", city: "北海道－函館元町",
+  name: `函館元町漫步各地迷你活動 — ${venue}`, lat, lng,
+  rewardKind: decor ? "gold_seedling" : "mixed",
+  rewardSummary: decor ? `${decor}飾品金色花苗` : "活動明信片",
+  startAt: seconds("2026-12-07T09:00:00+09:00"),
+  cooldownNote: "各特殊地點與任務獎勵每年各領 1 次，每年 1/1 日本時間 00:00 重置",
+  eligibilityNote: "2026/12/07（一）日本 09:00、台灣 08:00 開放。免費常設活動，需親自到場並使用 v158 以上。滑動任意 5 個特殊地點可額外獲得「金色禮物貼紙・白色」金色花苗。全收集共 7 株金色花苗及 2 張明信片。" +
+    (id === "jujigai-station" ? "十字街站是路面電車站，請在安全區域停下後操作。" : ""),
+  coordinateNote: "沿用使用者提供的六位小數座標，已與官方活動地圖核對至百萬分之一度內；實際互動範圍以遊戲為準。",
+  verificationStatus: "official",
+  sourceTitle: "Pikmin Bloom 函館元町官方公告與活動地圖",
+  sourceUrl: "https://www.pikminbloom.com/zh_hant/news/dec26-hakodateminiwalk",
+  lastVerifiedAt: seconds("2026-12-07T00:00:00+08:00"),
+});
+
 export const EVENT_SPOT_SEED: EventSpotSeed[] = [
+  hakodateMiniWalk("ropeway", "函館山纜車", 41.760928, 140.714118, "山岳徽章"),
+  hakodateMiniWalk("gotoken", "五島軒本店", 41.763411, 140.716069, "餐廳"),
+  hakodateMiniWalk("jujigai-station", "十字街站", 41.764505, 140.719417, "車票"),
+  hakodateMiniWalk("red-brick-warehouse", "金森紅磚倉庫", 41.766843, 140.716668, "照片胸章"),
+  hakodateMiniWalk("british-consulate", "函館市舊英國領事館", 41.766136, 140.710386, "下午茶"),
+  hakodateMiniWalk("motomachi-park", "元町公園", 41.765652, 140.709654, "公園"),
+  hakodateMiniWalk("community-design-center", "函館市地域交流中心", 41.763860, 140.717088),
+  hakodateMiniWalk("hachiman-zaka", "八幡坂", 41.763845, 140.711623),
   ...tokaidoStops.flatMap(([id, station, stationGps, nearby, nearbyGps], index) => {
     const title = `東海道新幹線 ${String(index + 1).padStart(2, "0")}｜${station}`;
     return [
