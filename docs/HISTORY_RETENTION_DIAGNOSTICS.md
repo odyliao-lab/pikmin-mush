@@ -43,3 +43,20 @@ that any particular production job is oversized until its page is observed.
 
 All 500 KB row / 2 MiB archive batch / atomic backup / lease / retention period
 protections are unchanged. A fit classification does not authorize deletion.
+
+The administrator's **封存並移除舊掃描工作** section on `/admin/retention`
+can process selected eligible jobs independently of the routine batch. The
+preview is limited to 100 jobs and shows only IDs, dates, and terminal states.
+Each confirmed job gets its own transaction and is checked again for its
+retention deadline, live references, current contents, and an active
+maintenance lease. Inputs larger than 900,000 raw TEXT bytes or 1,500,000
+serialized bytes remain live for separate handling.
+
+The transaction keeps a recovery manifest with the exact UTF-8 byte count
+and SHA-256, plus the ordered payload segments. It checks the stored manifest
+and each segment against the snapshot before removing the live job. All parts
+use the existing seven-day expiry. Use the existing operator library
+`restoreRetentionBackup(db, 'scan_jobs', jobId)` before expiry to reconstruct
+and validate the snapshot. The helper supports legacy backups and does not
+overwrite an existing job. The job preview reflects removals immediately,
+while the dashboard's cached totals refresh during normal maintenance.
