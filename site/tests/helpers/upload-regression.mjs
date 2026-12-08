@@ -6,6 +6,7 @@ import { webcrypto } from 'node:crypto';
 import ts from 'typescript';
 import { observationStatements } from '../../lib/observations.mjs';
 import { isUsefulMushroomLevel } from '../../lib/mushroom-policy.mjs';
+import * as retentionPolicy from '../../lib/retention-policy.mjs';
 
 // Local source only. Every runtime service is injected; accidental network use fails.
 function load(file, dependencies, globals = {}) {
@@ -78,6 +79,7 @@ function fixture(t) {
   class Clock extends Date { static now() { return clock; } }
   const cloud = load('../../lib/cloud.ts', {
     'cloudflare:workers': { env: { DB: db }, waitUntil() { throw new Error('Unexpected background service'); } },
+    './retention-policy.mjs': retentionPolicy,
     './mushroom-policy.mjs': { isUsefulMushroomLevel },
     './observations.mjs': { observationStatements },
     './event-spots': {}, './catalogue-seed.mjs': {}, './maintenance-health.mjs': {},
