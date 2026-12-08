@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {Script} from 'node:vm';
 import ts from 'typescript';
-import {DAY,DRY_RUN_MS,RULES,INVENTORY,runHistoryRetention,archiveAndPrune,restoreRetentionBackup} from '../lib/history-retention.mjs';
+import {DAY,DRY_RUN_MS,RULES,INVENTORY,runHistoryRetention,archiveAndPrune,restoreRetentionBackup,listRemovableJobs,archiveSelectedJob} from '../lib/history-retention.mjs';
 
 const now=1_800_000_000_000;
 function fixture() {
@@ -75,6 +75,78 @@ function job(f,id,status,finished) {
  f.sql.prepare(`INSERT INTO scan_jobs(id,status,config_json,plan_json,total_points,created_at,updated_at,finished_at)
   VALUES (?,?,'{}','[]',1,?,?,?)`).run(id,status,finished,finished,finished);
 }
+
+test('selected large job round-trips Unicode and additive columns, with day-seven expiry',async()=>{
+ const f=fixture();
+ const old=now-31*DAY;
+ f.active();
+ job(f,1,'completed',old);
+ job(f,2,'completed',old);
+ f.sql.exec("ALTER TABLE scan_jobs ADD COLUMN extra TEXT");
+ f.sql.prepare("UPDATE scan_jobs SET plan_json=?,extra=?,current_lat=? WHERE id=1")
+   .run(JSON.stringify('雪🌱"'.repeat(79000)), '測試', 41.760928);
+ const original=f.sql.prepare('SELECT * FROM scan_jobs WHERE id=1').get();
+ assert.ok(Buffer.byteLength(original.plan_json)>500000);
+ const page=await listRemovableJobs(f.db,0,now);
+ assert.deepEqual(page.jobs.map(row=>row.id),[1]);
+ assert.deepEqual(Object.keys(page.jobs[0]).sort(),['finished_at','id','status','updated_at']);
+ assert.equal((await archiveSelectedJob(f.db,1,old,()=>now)).result,'removed');
+ assert.equal(f.count('scan_jobs'),1);
+ const stored=f.sql.prepare('SELECT row_json FROM retention_backups').all();
+ assert.ok(stored.length>2);
+ assert.ok(stored.every(row=>Buffer.byteLength(row.row_json)<500000));
+ assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','1',now+7*DAY),false);
+ assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','1',now+7*DAY-1),true);
+ assert.deepEqual(f.sql.prepare('SELECT * FROM scan_jobs WHERE id=1').get(),original);
+ assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','1',now),false);
+});
+
+test('selected cleanup rechecks dependency, full live row and lease before archiving',async()=>{
+ const f=fixture();
+ const old=now-31*DAY;
+ f.active();
+ job(f,1,'completed',old);
+ job(f,2,'completed',old);
+ const batch=f.db.batch;
+ f.db.batch=async statements=>{
+   f.sql.prepare("INSERT INTO scan_logs(job_id,at,message) VALUES(1,?,'dependency')").run(now);
+   return batch(statements);
+ };
+ assert.equal((await archiveSelectedJob(f.db,1,old,()=>now)).result,'changed_or_unsupported');
+ assert.equal(f.count('retention_backups'),0);
+ assert.equal((await listRemovableJobs(f.db,0,now)).jobs.length,0);
+ f.sql.exec("DELETE FROM scan_logs");
+ f.db.batch=async statements=>{
+   f.sql.exec("UPDATE scan_jobs SET message='changed without timestamp' WHERE id=1");
+   return batch(statements);
+ };
+ assert.equal((await archiveSelectedJob(f.db,1,old,()=>now)).result,'changed_or_unsupported');
+ f.db.batch=batch;
+ f.sql.prepare("INSERT INTO history_retention_lock VALUES(1,'another-owner',?,?)").run(now+10000,now);
+ assert.equal((await archiveSelectedJob(f.db,1,old,()=>now)).result,'busy');
+ assert.equal(f.count('retention_backups'),0);
+ assert.equal(f.count('scan_jobs'),2);
+});
+
+test('a mismatched persisted segment rolls back removal and a corrupt archive cannot be restored',async()=>{
+ const f=fixture();
+ const old=now-31*DAY;
+ f.active();
+ job(f,1,'completed',old);
+ job(f,2,'completed',old);
+ f.sql.exec(`CREATE TRIGGER corrupt_segment AFTER INSERT ON retention_backups
+  WHEN new.table_name='scan_jobs:chunks:v1' BEGIN
+    UPDATE retention_backups SET row_json='invalid' WHERE row_key=new.row_key;
+  END`);
+ await assert.rejects(archiveSelectedJob(f.db,1,old,()=>now));
+ assert.equal(f.count('scan_jobs'),2);
+ assert.equal(f.count('retention_backups'),0);
+ f.sql.exec("DROP TRIGGER corrupt_segment");
+ assert.equal((await archiveSelectedJob(f.db,1,old,()=>now)).result,'removed');
+ f.sql.exec("UPDATE retention_backups SET row_json='invalid' WHERE table_name='scan_jobs:chunks:v1'");
+ await assert.rejects(restoreRetentionBackup(f.db,'scan_jobs','1',now),/checksum/);
+ assert.equal(f.count('scan_jobs'),1);
+});
 test('closed-job pruning respects active leases, parent order, history references and newest job',async()=>{
  const f=fixture();const old=now-100*DAY;
  job(f,1,'cancelled',old);job(f,2,'running',old);job(f,3,'completed',old);job(f,4,'completed',old);job(f,5,'completed',old);

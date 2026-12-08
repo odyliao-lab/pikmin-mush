@@ -11,6 +11,12 @@ export const CATCH_UP_ROWS = 100000;
 export const ARCHIVE_BATCH_ROWS = 5000;
 export const ARCHIVE_BATCH_BYTES = 2 * 1024 * 1024;
 const LOCK_MS = 300000;
+const JOB_ARCHIVE_FORMAT = 'scan-job-chunks-v1';
+const JOB_CHUNK_TABLE = 'scan_jobs:chunks:v1';
+const JOB_INPUT_BYTES = 900000;
+const JOB_ARCHIVE_BYTES = 1500000;
+const CHUNK_CODE_UNITS = 96000;
+export const JOB_CLEANUP_PAGE = 100;
 const pendingOf = tables => tables.filter(t=>t.managed==='extended'||t.managed==='backup').reduce((n,t)=>n+Number(t.eligible_count||0),0);
 
 const closedJob = `job_id IN (SELECT id FROM scan_jobs WHERE
@@ -55,6 +61,105 @@ const identifier = name => `"${name.replaceAll('"','""')}"`;
 function predicate(rule, now) {
   const cutoff = Math.floor((now-rule.days*DAY)/(rule.scale||1));
   return {sql:rule.where||`${rule.time}<?`,args:Array(rule.bindings||1).fill(cutoff)};
+}
+
+const jobRule = RULES.find(rule => rule.table === 'scan_jobs');
+const activePolicy = `EXISTS(SELECT 1 FROM maintenance_state
+  WHERE name=? AND last_run_at>0 AND last_run_at<=?)`;
+const noRetentionOwner = `NOT EXISTS(SELECT 1 FROM history_retention_lock
+  WHERE id=1 AND expires_at>?)`;
+const jobPage = (db, after, cutoff) => db.prepare(`SELECT id,status,finished_at,updated_at
+  FROM scan_jobs WHERE id>? AND ${jobRule.where} ORDER BY id LIMIT ?`)
+  .bind(after, cutoff, JOB_CLEANUP_PAGE + 1);
+
+export async function listRemovableJobs(db, after, now=Date.now()) {
+  const active = await db.prepare(`SELECT ${activePolicy} AS active`).bind(POLICY, now-DRY_RUN_MS).first();
+  if (!active?.active) return {active:false, jobs:[], nextCursor:null};
+  const {results} = await jobPage(db, after, now-jobRule.days*DAY).all();
+  const jobs = results.slice(0, JOB_CLEANUP_PAGE);
+  return {active:true, jobs, nextCursor:results.length>jobs.length ? jobs.at(-1).id : null};
+}
+
+async function archiveDigest(payload) {
+  const bytes = new TextEncoder().encode(payload);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return {bytes:bytes.length, sha256:Array.from(digest, b=>b.toString(16).padStart(2,'0')).join('')};
+}
+
+function splitArchive(payload) {
+  const chunks = [];
+  for (let start=0; start<payload.length;) {
+    let end = Math.min(start+CHUNK_CODE_UNITS, payload.length);
+    // Keep a UTF-16 surrogate pair in a single bound text value.
+    const last = payload.charCodeAt(end-1);
+    if (last>=0xd800 && last<=0xdbff) end--;
+    chunks.push(payload.slice(start,end));
+    start=end;
+  }
+  return chunks;
+}
+
+export async function archiveSelectedJob(db, id, updatedAt, clock=Date.now) {
+  if (!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(updatedAt)||updatedAt<0)
+    throw Error('invalid job selection');
+  const now = clock(), cutoff = now-jobRule.days*DAY, rowKey = String(id);
+  const existing = await db.prepare(`SELECT row_json FROM retention_backups
+    WHERE table_name='scan_jobs' AND row_key=? AND expires_at>?`).bind(rowKey,now).first();
+  if (existing) return {result:'archive_exists'};
+  const {results:columns} = await db.prepare('PRAGMA table_info("scan_jobs")').all();
+  if (!columns.some(c=>c.name==='id') || columns.length>60) throw Error('job schema unavailable');
+  const fields = columns.map(c=>identifier(c.name));
+  const textBytes = fields.map(field=>`CASE WHEN typeof(${field})='text' THEN length(CAST(${field} AS BLOB)) ELSE 0 END`).join('+');
+  const supported = fields.map(field=>`(typeof(${field}) IN ('null','real','text') OR
+    (typeof(${field})='integer' AND ${field} BETWEEN -9007199254740991 AND 9007199254740991))`).join(' AND ');
+  // Apply the size/type bound before sending any row content to the Worker.
+  const row = await db.prepare(`SELECT ${fields.join(',')} FROM scan_jobs
+    WHERE id=? AND updated_at=? AND ${jobRule.where} AND (${supported}) AND (${textBytes})<=?`)
+    .bind(id,updatedAt,cutoff,JOB_INPUT_BYTES).first();
+  if (!row) return {result:'changed_or_unsupported'};
+  if (columns.some(c=>!Object.hasOwn(row,c.name) ||
+    (typeof row[c.name]==='number' && !Number.isFinite(row[c.name]))))
+    return {result:'changed_or_unsupported'};
+  const payload = JSON.stringify(row);
+  const integrity = await archiveDigest(payload);
+  if (integrity.bytes>JOB_ARCHIVE_BYTES) return {result:'changed_or_unsupported'};
+  const chunks = splitArchive(payload);
+  const token = crypto.randomUUID();
+  const manifest = JSON.stringify({format:JOB_ARCHIVE_FORMAT, parts:chunks.length, ...integrity});
+  const writeTime = clock();
+  const expires = writeTime+BACKUP_MS;
+  // The preview is not the deletion authority. Compare all live fields against
+  // the snapshot and recheck policy, age, references and lease in the transaction.
+  const unchanged = fields.map(field=>`${field} COLLATE BINARY IS ?`).join(' AND ');
+  const bindings = columns.map(c=>row[c.name]);
+  const header = db.prepare(`INSERT INTO retention_backups
+    (table_name,row_key,row_json,archived_at,expires_at,batch_id)
+    SELECT 'scan_jobs',?,?,?,?,? FROM scan_jobs WHERE id=? AND ${jobRule.where}
+    AND ${activePolicy} AND ${noRetentionOwner} AND ${unchanged}
+    ON CONFLICT(table_name,row_key) DO NOTHING`)
+    .bind(rowKey,manifest,writeTime,expires,token,id,cutoff,POLICY,writeTime-DRY_RUN_MS,writeTime,...bindings);
+  const headerMatches = `EXISTS(SELECT 1 FROM retention_backups WHERE table_name='scan_jobs'
+    AND row_key=? AND batch_id=? AND row_json=? COLLATE BINARY AND expires_at=?)`;
+  const headerArgs = [rowKey,token,manifest,expires];
+  const chunkWrites = chunks.map((part,i)=>db.prepare(`INSERT INTO retention_backups
+    (table_name,row_key,row_json,archived_at,expires_at,batch_id)
+    SELECT ?,?,?,?,?,? WHERE ${headerMatches}`)
+    .bind(JOB_CHUNK_TABLE,`${token}:${i}`,part,writeTime,expires,token,...headerArgs));
+  const chunkMatches = chunks.map(()=>`EXISTS(SELECT 1 FROM retention_backups
+    WHERE table_name=? AND row_key=? AND batch_id=? AND expires_at=? AND row_json=? COLLATE BINARY)`).join(' AND ');
+  const chunkArgs = chunks.flatMap((part,i)=>[JOB_CHUNK_TABLE,`${token}:${i}`,token,expires,part]);
+  if (chunkArgs.length+headerArgs.length+1>100) return {result:'changed_or_unsupported'};
+  const remove = db.prepare(`DELETE FROM scan_jobs WHERE id=? AND ${headerMatches} AND ${chunkMatches}`)
+    .bind(id,...headerArgs,...chunkArgs);
+  // An assertion failure rolls back the entire D1 batch, including the header,
+  // if a transaction that staged an archive did not delete exactly one job.
+  const assertRemoved = db.prepare(`SELECT CASE WHEN ${headerMatches} AND changes()<>1
+    THEN json('archive verification failed') ELSE 1 END AS verified`).bind(...headerArgs);
+  const result = await db.batch([header,...chunkWrites,remove,assertRemoved]);
+  if (Number(result.at(-2).meta.changes)===1)
+    return {result:'removed', expiresAt:expires};
+  const busy = await db.prepare(`SELECT NOT (${noRetentionOwner}) AS busy`).bind(clock()).first();
+  return {result:busy?.busy?'busy':'changed_or_unsupported'};
 }
 
 export async function readHistoryRetention(db, now=Date.now()) {
@@ -118,10 +223,29 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
 // Restoring an already-present key must never overwrite a newer live record.
 export async function restoreRetentionBackup(db, table, rowKey, now=Date.now()) {
   if(!RULES.some(rule=>rule.table===table)) throw Error('retention table not allowed');
-  const backup=await db.prepare(`SELECT row_json FROM retention_backups
+  const backup=await db.prepare(`SELECT row_json,batch_id,expires_at FROM retention_backups
     WHERE table_name=? AND row_key=? AND expires_at>?`).bind(table,String(rowKey),now).first();
   if(!backup) return false;
-  const row=JSON.parse(backup.row_json);
+  let row=JSON.parse(backup.row_json);
+  if (table==='scan_jobs' && row.format===JOB_ARCHIVE_FORMAT) {
+    const maxParts = Math.floor((100-5)/5);
+    if (!Number.isInteger(row.parts) || row.parts<1 || row.parts>maxParts ||
+      !Number.isInteger(row.bytes) || row.bytes<1 || row.bytes>JOB_ARCHIVE_BYTES ||
+      !/^[a-f0-9]{64}$/.test(row.sha256)) throw Error('invalid job archive manifest');
+    const keys = Array.from({length:row.parts},(_,i)=>`${backup.batch_id}:${i}`);
+    const {results} = await db.prepare(`SELECT row_key,row_json FROM retention_backups
+      WHERE table_name=? AND batch_id=? AND expires_at=? AND expires_at>?
+      AND row_key IN (${keys.map(()=>'?').join(',')})`)
+      .bind(JOB_CHUNK_TABLE,backup.batch_id,backup.expires_at,now,...keys).all();
+    const pieces = new Map(results.map(part=>[part.row_key,part.row_json]));
+    if (pieces.size!==keys.length) throw Error('incomplete job archive');
+    const payload = keys.map(key=>pieces.get(key)).join('');
+    const integrity = await archiveDigest(payload);
+    if (integrity.bytes!==row.bytes || integrity.sha256!==row.sha256)
+      throw Error('job archive checksum mismatch');
+    row=JSON.parse(payload);
+    if (String(row.id)!==String(rowKey)) throw Error('wrong job archive identity');
+  }
   const columns=(await db.prepare(`PRAGMA table_info(${identifier(table)})`).all()).results.map(c=>c.name);
   const present=columns.filter(name=>Object.hasOwn(row,name));
   const result=await db.prepare(`INSERT OR IGNORE INTO ${identifier(table)}
