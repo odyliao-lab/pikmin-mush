@@ -247,8 +247,8 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
         length(CAST(${json} AS BLOB)) AS row_bytes FROM ${orderedSource} WHERE ${window?`${window.sql} AND `:''}${p.sql}
         AND length(CAST(${json} AS BLOB))<=500000${guard}
         ORDER BY ${ordering} LIMIT ?)) WHERE total_bytes<=${ARCHIVE_BATCH_BYTES}`;
-  // Keep the live key bare so SQLite can delete only the backed-up keys by
-  // primary-key lookup, rather than rescan every old row for each small batch.
+  // Drive the recheck from the archived keys. Applying the age predicate
+  // directly to DELETE lets SQLite choose a wide scan of the target age index.
   const backupKey=rule.key==='id'&&!rule.textKey?'CAST(row_key AS INTEGER)':'row_key';
   const token=crypto.randomUUID();
   const result=await db.batch([
@@ -257,9 +257,12 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
       ON CONFLICT(table_name,row_key) DO UPDATE SET row_json=excluded.row_json,
         archived_at=excluded.archived_at,expires_at=excluded.expires_at,batch_id=excluded.batch_id`)
       .bind(rule.table,now,now+BACKUP_MS,token,...(window?.args||[]),...p.args,...guardArgs,limit),
-    db.prepare(`DELETE FROM ${table} WHERE ${p.sql}${guard} AND ${key} IN
-      (SELECT ${backupKey} FROM retention_backups WHERE table_name=? AND batch_id=? AND expires_at>?)`)
-      .bind(...p.args,...guardArgs,rule.table,token,now),
+    db.prepare(`DELETE FROM ${table} WHERE ${key} IN (
+      SELECT ${table}.${key} FROM retention_backups AS backup
+      CROSS JOIN ${table} ON ${table}.${key}=${backupKey}
+      WHERE backup.table_name=? AND backup.batch_id=? AND backup.expires_at>?
+        AND ${p.sql}${guard})`)
+      .bind(rule.table,token,now,...p.args,...guardArgs),
   ]);
   return Number(result[1].meta.changes||0);
 }
@@ -381,7 +384,7 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
         const old=await db.prepare('SELECT * FROM retention_table_stats WHERE table_name=?').bind(rule.table).first();
         let count=old?.row_count??null,countedAt=Number(old?.counted_at||0),bytes=old?.database_bytes??null;
         let previousCount=old?.previous_row_count??null,previousAt=old?.previous_counted_at??null;
-        if((!countedAt||now-countedAt>=DAY)&&(dryRun||censusAvailable)) {
+        if((!countedAt||now-countedAt>=DAY)&&(dryRun||(censusAvailable&&totalDeleted===0&&backupDeleted===0))) {
           censusAvailable=false;
           const census=await db.prepare(`SELECT COUNT(*) AS total FROM ${identifier(rule.table)}`).all();
           previousCount=count;previousAt=countedAt||null;count=Number(census.results[0].total);countedAt=now;
@@ -391,7 +394,8 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
         if(rule.days!==null) {
           const p=predicate(rule,now);
           const time=identifier(rule.time);
-          const source=identifier(rule.table);
+          const source=rule.table==='scan_targets'
+            ? 'scan_targets INDEXED BY scan_targets_retention_idx' : identifier(rule.table);
           const page=rule.catalog?(catalogPages.get(rule.table)??await catalogPage(db,rule)):null;
           const window=page?catalogRange(identifier(rule.key),page):null;
           const row=await db.prepare(rule.boundedCount

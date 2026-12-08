@@ -90,6 +90,9 @@ test('closed target index supports ordered bounded pruning; active job and activ
    const plan=f.sql.prepare('EXPLAIN QUERY PLAN '+statements[0].q).all(...statements[0].args);
    assert.ok(plan.some(x=>x.detail.includes('scan_targets_retention_idx')),JSON.stringify(plan));
    assert.ok(!plan.some(x=>x.detail.includes('SEARCH scan_targets USING INDEX scan_targets_claim_idx')),JSON.stringify(plan));
+   const deletion=f.sql.prepare('EXPLAIN QUERY PLAN '+statements[1].q).all(...statements[1].args).map(x=>x.detail);
+   assert.ok(deletion.some(step=>step.includes('SEARCH scan_targets USING INTEGER PRIMARY KEY')),deletion.join('\n'));
+   assert.ok(!deletion.some(step=>step.includes('scan_targets_retention_idx')||step.startsWith('SCAN scan_targets')),deletion.join('\n'));
    verifiedPlan=true;
   }
   return batch(statements);
