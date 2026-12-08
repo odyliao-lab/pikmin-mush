@@ -8,7 +8,7 @@ import {baselineWindow,buildFleetBaseline} from '../lib/fleet-baseline-core.mjs'
 import {readFleetBaseline,baselineReadStatements,BASELINE_READ_LIMITS} from '../lib/fleet-baseline-read.mjs';
 import {readFleetLevelInventory} from '../lib/fleet-policy-read.mjs';
 
-const DAY=86400000,NOW=20*DAY,FROM=NOW-2*3600000,TO=NOW-3600000,HISTORY=NOW-7*DAY;
+const DAY=86400000,NOW=20*DAY,FROM=NOW-2*3600000,TO=NOW-3600000,HISTORY=NOW-3*DAY;
 const params=(from=FROM,to=TO)=>new URLSearchParams({from:String(from),to:String(to)});
 const options={from:FROM,to:TO,now:NOW,historyFrom:HISTORY};
 const observation=(key='o',extra={})=>({key,challenge_key:'c',agent_id:'alpha',target_id:1,
@@ -162,7 +162,7 @@ test('invalid, missing, duplicate, future and unretained bounds cause no DB work
   assert.equal(f.hooks.batches,0);
 });
 
-test('older epoch is clamped to physical7d retention; missing indexes fail without schema initialization',async t=>{
+test('older epoch is clamped to physical three-day retention; missing indexes fail without schema initialization',async t=>{
   const f=seed(t);f.sql.exec('UPDATE maintenance_state SET last_run_at=1');
   const r=await readFleetBaseline(f.db,params(),NOW);
   assert.equal(r.body.history_from,HISTORY);assert.equal(r.body.history_left_censored,true);

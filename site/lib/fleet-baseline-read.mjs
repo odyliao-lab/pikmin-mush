@@ -1,10 +1,11 @@
+import {RETENTION_MS} from './retention-policy.mjs';
 import {baselineWindow,buildFleetBaseline} from './fleet-baseline-core.mjs';
 
 // Conservative candidate limits, not a validated production query budget.
 // No pagination/retry: a partial retained snapshot must never become a zero.
 export const BASELINE_READ_LIMITS = Object.freeze({rows:20000,bytes:4*1024*1024,
   responseBytes:128*1024,cycleGroups:256,reportedRowsRead:1000000});
-const DAY = 86400000;
+
 const EPOCH_SQL = "SELECT last_run_at FROM maintenance_state WHERE name='allocation-history-v2' LIMIT 1";
 const OBS_COLUMNS = alias => `
   CASE WHEN length(CAST(${alias}.key AS BLOB))<=512 THEN ${alias}.key END AS key,
@@ -124,7 +125,7 @@ export async function readFleetBaseline(db,params,now) {
     if(values.length!==1 || !/^\d+$/.test(values[0]))throw RangeError('bounds');
     return Number(values[0]);
   };
-  try { w=baselineWindow({from:value('from'),to:value('to'),now,historyFrom:Math.max(1,now-7*DAY)}); }
+  try { w=baselineWindow({from:value('from'),to:value('to'),now,historyFrom:Math.max(1,now-RETENTION_MS)}); }
   catch { return reply(400,unavailable('invalid_window')); }
   try {
     const epoch=await db.prepare(EPOCH_SQL).first();
@@ -132,7 +133,7 @@ export async function readFleetBaseline(db,params,now) {
       return reply(503,unavailable('history_unavailable',w));
     // Physical observation retention is seven days; do not imply earlier
     // history survives just because the corrected-history epoch is older.
-    const historyFrom=Math.max(epoch.last_run_at,now-7*DAY);
+    const historyFrom=Math.max(epoch.last_run_at,now-RETENTION_MS);
     try { w=baselineWindow({...w,now,historyFrom}); }
     catch { return reply(400,unavailable('outside_corrected_history',w)); }
     const plan=baselineReadStatements(w);

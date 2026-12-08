@@ -1,4 +1,5 @@
 import { env, waitUntil } from "cloudflare:workers";
+import { RETENTION_MS } from "./retention-policy.mjs";
 import { isUsefulMushroomLevel } from "./mushroom-policy.mjs";
 import { EVENT_SPOT_SEED } from "./event-spots";
 import { observationStatements } from "./observations.mjs";
@@ -20,7 +21,7 @@ export type MushroomRow = {
   start_ms: number;
 };
 
-const MUSHROOM_RETENTION_SECONDS = 7 * 24 * 60 * 60;
+const MUSHROOM_RETENTION_SECONDS = RETENTION_MS / 1000;
 const LEVEL_TWO_THREE_INVALID_AFTER_SECONDS = 2 * 24 * 60 * 60;
 const MUSHROOM_RETENTION_INTERVAL_SECONDS = 5 * 60;
 const RETENTION_EMERGENCY_AFTER_SECONDS = 60 * 60;
@@ -903,11 +904,11 @@ async function performMushroomRetention(): Promise<MushroomRetentionStatus> {
       ORDER BY received_at LIMIT ?
     )`).bind(cutoff, MUSHROOM_HISTORY_BATCH_SIZE).run());
   const pending = Math.max(0, eligible - lastDeleted);
-  // Archives are kept beyond the seven-day evidence window and pruned in bounds.
+  // Use the same cutoff for archived scan targets.
   stage = "delete_targets";
   const targets = await retentionStep("delete_targets", () => db.prepare(`DELETE FROM scan_target_history WHERE id IN (
     SELECT id FROM scan_target_history WHERE archived_at < ? ORDER BY archived_at LIMIT ?
-  )`).bind((cutoff-86400)*1000, MUSHROOM_HISTORY_BATCH_SIZE).run());
+  )`).bind(cutoff*1000, MUSHROOM_HISTORY_BATCH_SIZE).run());
   stage = "record_success";
   await retentionStep("delete_public_read_budgets", () => db.prepare(`DELETE FROM public_read_budgets
     WHERE source IN (SELECT source FROM public_read_budgets WHERE updated_at<?

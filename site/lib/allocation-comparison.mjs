@@ -1,3 +1,4 @@
+import {RETENTION_MS} from './retention-policy.mjs';
 import {TARGET_HISTORY_CTE} from './target-history.mjs';
 
 export function comparisonWindow(params, now, epoch) {
@@ -6,8 +7,8 @@ export function comparisonWindow(params, now, epoch) {
   const to=explicit?Number(params.get('to')):now;
   if ((explicit && (!params.has('from') || !params.has('to'))) ||
       !Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
-      from<Math.max(epoch,now-7*86400000) || to>now || to-from<3600000 || to-from>7*86400000)
-    throw new RangeError('Use an absolute millisecond window of 1h–7d inside retained corrected history');
+      from<Math.max(epoch,now-RETENTION_MS) || to>now || to-from<3600000 || to-from>RETENTION_MS)
+    throw new RangeError('Use an absolute millisecond window of 1h–3d inside retained corrected history');
   return {from,to,hours:(to-from)/3600000};
 }
 

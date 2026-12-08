@@ -72,6 +72,7 @@ test('actual comparison route rejects anonymous and malformed queries without we
  const db={prepare(){return {bind(){return this},async run(){},async first(){return {last_run_at:now-3*86400000}}}}};
  new Script(ts.transpileModule(readFileSync(new URL('../app/api/admin/allocation-shadow/route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText).runInNewContext({exports,URL,Date,Map,Set,require(p){
   if(p.endsWith('/cloud'))return {adminAuthorized:()=>false,controllerAuthorized:()=>authorized,ensureSchema:async()=>{},runtime:()=>({DB:db}),noStoreJson:(body,status=200)=>Response.json(body,{status})};
+  if(p.endsWith('/retention-policy.mjs'))return {RETENTION_MS:3*86400000};
   if(p.endsWith('/allocation-comparison.mjs'))return {...comparison,buildAllocationComparison:async(_,w)=>{called++;return {window_start:w.from,window_end:w.to,activation_ready:false}}};
   if(p.endsWith('/target-history.mjs'))return {TARGET_HISTORY_CTE};return {};
  }});

@@ -37,7 +37,7 @@ export default function LevelCleanup(){
  }
  return <section aria-label="蘑菇等級資料政策" style={{border:'1px solid #9ab79d',borderRadius:12,padding:20,margin:'24px 0'}}>
   <h2>只保留大菇與巨菇</h2>
-  <p>新上傳只保留大菇（3級）與巨菇（4級）。既有小菇／一般菇的清單資料與觀測紀錄，可先備份後分批移除；備份保留7天供維運復原。</p>
+  <p>新上傳只保留大菇（3級）與巨菇（4級）。既有小菇／一般菇的清單資料與觀測紀錄，可先備份後分批移除；備份保留 3 天供維運復原。</p>
   <p>不更動Agent認證、游標、待送ACK、上傳收據、派工及共用挑戰／地點身分。</p>
   <p>待移除：<strong>{policy?.excludedTotal.toLocaleString('zh-TW')??'—'}</strong> 筆；本次已移除：{removed.toLocaleString('zh-TW')} 筆。</p>
   {policy&&<p>清單：{policy.tables.mushrooms.excluded.toLocaleString('zh-TW')}；觀測紀錄：{policy.tables.mushroom_observations.excluded.toLocaleString('zh-TW')}。</p>}

@@ -55,8 +55,20 @@ serialized bytes remain live for separate handling.
 The transaction keeps a recovery manifest with the exact UTF-8 byte count
 and SHA-256, plus the ordered payload segments. It checks the stored manifest
 and each segment against the snapshot before removing the live job. All parts
-use the existing seven-day expiry. Use the existing operator library
+expire three days after archiving, including archives made under the earlier
+seven-day policy. Use the existing operator library
 `restoreRetentionBackup(db, 'scan_jobs', jobId)` before expiry to reconstruct
 and validate the snapshot. The helper supports legacy backups and does not
 overwrite an existing job. The job preview reflects removals immediately,
 while the dashboard's cached totals refresh during normal maintenance.
+
+The three-day policy applies to historical events, eligible finished jobs
+and targets, audit records, mushroom snapshots and observations, unreferenced
+mushroom identities, and the recovery archive. A challenge still in an
+observation or matching a live mushroom, and a location still in use, remain
+until their references are gone. Agent enrollment, configuration, unfinished
+work, and upload receipts are exempt. A receipt may still be needed to
+acknowledge a retry or reject an overlapping upload from an offline agent.
+Large orphan counts are capped during each maintenance pass and displayed as
+lower bounds. Existing scheduled and administrator cleanup operations apply
+these rules in bounded batches.

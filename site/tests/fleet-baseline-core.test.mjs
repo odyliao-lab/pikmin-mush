@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {baselineWindow,buildFleetBaseline,MAX_BASELINE_INPUT_ROWS} from '../lib/fleet-baseline-core.mjs';
 
 const HOUR=3600000,DAY=24*HOUR,NOW=10*DAY,FROM=NOW-2*HOUR,TO=NOW-HOUR;
-const options={from:FROM,to:TO,now:NOW,historyFrom:NOW-7*DAY};
+const options={from:FROM,to:TO,now:NOW,historyFrom:NOW-3*DAY};
 const challenge=(key='c')=>({key,identity_confidence:'challenge_start',first_recorded_at:1});
 const target=(id=1,extra={})=>({id,job_id:10,cycle:2,verification_kind:'',...extra});
 const event=(id=1,extra={})=>({id,agent_id:'alpha',target_id:1,job_id:10,
@@ -15,7 +15,7 @@ const snapshot=(extra={})=>({complete:true,challenges:[challenge()],targets:[tar
   archivedTargets:[],events:[event()],observations:[observation()],...extra});
 const build=(s=snapshot(),o=options)=>buildFleetBaseline(s,o);
 
-test('absolute bounds require known history/clock and a retained1h–7d half-open window',()=>{
+test('absolute bounds require known history/clock and a retained 1h–3d half-open window',()=>{
   assert.equal(baselineWindow(options).hours,1);
   for(const change of [{from:undefined},{to:undefined},{historyFrom:0},{now:NaN},
     {from:String(FROM)},{to:NOW+1},{to:FROM+HOUR-1},{from:NOW-8*DAY},

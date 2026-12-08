@@ -40,7 +40,7 @@ export default function JobCleanup({onRemoved}:{onRemoved:()=>void}) {
 
   async function removeSelected() {
     const jobs = preview?.jobs.filter(job=>selected.includes(job.id)) ?? [];
-    if (!jobs.length || !window.confirm(`要封存並移除選取的 ${jobs.length} 筆舊掃描工作嗎？備份保留 7 天。`)) return;
+    if (!jobs.length || !window.confirm(`要封存並移除選取的 ${jobs.length} 筆舊掃描工作嗎？備份保留 3 天。`)) return;
     stop.current=false;
     setBusy(true);
     let removed=0;
@@ -82,7 +82,7 @@ export default function JobCleanup({onRemoved}:{onRemoved:()=>void}) {
 
   return <section style={{border:'1px solid #9ab79d',borderRadius:12,padding:20,margin:'24px 0'}}>
     <h2>封存並移除舊掃描工作</h2>
-    <p>只列出已結束、超過保留期限且沒有相依資料的工作。大型工作可分段封存，完整備份驗證後才會移除，備份保留 7 天。</p>
+    <p>只列出已結束、超過保留期限且沒有相依資料的工作。大型工作可分段封存，完整備份驗證後才會移除，備份保留 3 天。</p>
     <p role="status" aria-live="polite">{message}</p>
     <button disabled={busy} onClick={()=>load()}>預覽可移除的工作</button>
     {preview?.jobs.length ? <>

@@ -14,7 +14,7 @@ test('retention checks coalesce as read-only probes and retry transient errors',
  const exports={};
  new Script(ts.transpileModule(section,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)
   .runInNewContext({exports,Date:Clock,runtime:()=>({DB:db}),retentionStatus:r=>r,console,
-   MUSHROOM_RETENTION_SECONDS:7*86400,LEVEL_TWO_THREE_INVALID_AFTER_SECONDS:2*86400,
+   MUSHROOM_RETENTION_SECONDS:3*86400,LEVEL_TWO_THREE_INVALID_AFTER_SECONDS:2*86400,
    MUSHROOM_RETENTION_INTERVAL_SECONDS:300,MUSHROOM_RETENTION_BATCH_SIZE:1000,
    MUSHROOM_INVALIDATION_BATCH_SIZE:250,MUSHROOM_HISTORY_BATCH_SIZE:500});
  await Promise.all(Array.from({length:20},()=>exports.runMushroomRetention()));
@@ -113,7 +113,7 @@ function memoFixture() {
     runtime: () => ({DB: db}),
     retentionStatus: r => ({lastRunAt: r.last_run_at, lastSucceededAt: r.last_succeeded_at,
       consecutiveFailures: r.consecutive_failures}),
-    MUSHROOM_RETENTION_SECONDS: 7 * 86400, LEVEL_TWO_THREE_INVALID_AFTER_SECONDS: 2 * 86400,
+    MUSHROOM_RETENTION_SECONDS: 3 * 86400, LEVEL_TWO_THREE_INVALID_AFTER_SECONDS: 2 * 86400,
     MUSHROOM_RETENTION_INTERVAL_SECONDS: 300,
   });
   return {run: exports.runMushroomRetention, reads: () => reads,
