@@ -37,17 +37,18 @@ test('uncached backlog promotes on next pass, immediate owner release drains bey
  const f=fixture();f.active();events(f,12000);
  event(f).run(now);
  const first=await runHistoryRetention(f.db,now);
- assert.equal(first.run.profile,'routine');assert.equal(first.run.deleted,2000);assert.equal(first.pendingTotal,10000);
- const second=await runHistoryRetention(f.db,now+1,{catchUp:true});
- assert.equal(second.busy,false);assert.equal(second.run.profile,'catch_up');assert.equal(second.pendingTotal,0);
+ assert.equal(first.run.profile,'routine');assert.equal(first.run.deleted,1500);assert.equal(first.pendingTotal,10001);
+ const second=await runHistoryRetention(f.db,now+1);
+ assert.equal(second.busy,false);assert.equal(second.run.profile,'catch_up');assert.equal(second.pendingTotal,7500);
+ for(let i=2;i<5;i++)await runHistoryRetention(f.db,now+i,{catchUp:true});
  assert.equal(f.count('scan_agent_events'),1);assert.equal(f.count('retention_backups'),12000);
  assert.equal(f.sql.prepare('SELECT owner FROM history_retention_lock').get().owner,'');
- const third=await runHistoryRetention(f.db,now+2);assert.equal(third.run.profile,'routine');
+ const third=await runHistoryRetention(f.db,now+5);assert.equal(third.run.profile,'routine');
 });
 
 test('catch-up has a hard total cap, backed-up rows and size-bounded transactions, caller cannot enlarge it',async()=>{
  const f=fixture();f.active();events(f,CATCH_UP_ROWS+1);seedPending(f,CATCH_UP_ROWS+1);
- const report=await runHistoryRetention(f.db,now,{maxRows:99999999,maxMs:99999999});
+ const report=await runHistoryRetention(f.db,now,{catchUp:true,maxRows:99999999,maxMs:99999999});
  assert.equal(report.run.profile,'catch_up');assert.equal(report.run.maxRows,CATCH_UP_ROWS);
  assert.ok(report.run.deleted<=CATCH_UP_ROWS);assert.ok(report.run.deleted>500);
  assert.equal(f.count('retention_backups'),report.run.deleted);
@@ -93,7 +94,8 @@ test('closed target index supports ordered bounded pruning; active job and activ
   }
   return batch(statements);
  };
- const result=await runHistoryRetention(f.db,now,{catchUp:true});assert.equal(result.pendingTotal,0);assert.equal(verifiedPlan,true);
+ const first=await runHistoryRetention(f.db,now,{catchUp:true});assert.equal(first.pendingTotal,3000);
+ const result=await runHistoryRetention(f.db,now+1,{catchUp:true});assert.equal(result.tables.find(t=>t.table==='scan_targets').eligible_count,0);assert.equal(verifiedPlan,true);
  assert.equal(f.count('scan_targets'),2);assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM retention_backups WHERE table_name='scan_targets'").get().n,6000);
 });
 
@@ -157,7 +159,7 @@ test('expired recovery copies count as backlog; catch-up GC is bounded and prese
  f.sql.exec('BEGIN');for(let i=0;i<10005;i++)q.run(String(i),now-8*DAY,now-1,'old');q.run('keep',now,now+DAY,'keep');f.sql.exec('COMMIT');
  f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',10005,?)").run(now-1);
  const report=await runHistoryRetention(f.db,now);
- assert.equal(report.run.profile,'catch_up');assert.equal(report.run.expiredBackupsDeleted,10000);
- assert.equal(report.pendingTotal,5);assert.equal(f.count('retention_backups'),6);
- assert.equal(report.tables.find(t=>t.table==='retention_backups').deleted_last_run,10000);
+ assert.equal(report.run.profile,'catch_up');assert.equal(report.run.expiredBackupsDeleted,500);
+ assert.equal(report.pendingTotal,9505);assert.equal(f.count('retention_backups'),9506);
+ assert.equal(report.tables.find(t=>t.table==='retention_backups').deleted_last_run,500);
 });

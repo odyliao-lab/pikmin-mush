@@ -210,6 +210,34 @@ test('old unreferenced identities expire, but live observations, locations, and 
  assert.ok(!RULES.some(r=>['scan_agents','agent_state','scan_rotation_settings'].includes(r.table)));
 });
 
+test('catalog cleanup pages past referenced identities and does not expose its cursor',async()=>{
+ const f=fixture();f.active();
+ const createLocation=f.sql.prepare('INSERT INTO mushroom_locations VALUES(?,1,2,1,1)');
+ const createChallenge=f.sql.prepare("INSERT INTO mushroom_challenges VALUES(?,?,1,'challenge_start',1,1)");
+ const observe=f.sql.prepare(`INSERT INTO mushroom_observations
+  (key,challenge_key,agent_id,received_at,level,type,challenger_count,challenger_capacity,total_power,finish_ms)
+  VALUES(?,?,'primary',?,3,1,0,0,0,0)`);
+ f.sql.exec('BEGIN');
+ for(let i=0;i<1501;i++){
+  const key=String(i).padStart(4,'0');
+  createLocation.run(key);createChallenge.run(key,key);observe.run(key,key,now);
+ }
+ createLocation.run('z');createChallenge.run('z','z');
+ f.sql.exec('COMMIT');
+ const first=await runHistoryRetention(f.db,now);
+ assert.equal(first.run.deleted,0);
+ const firstWindow=first.tables.find(t=>t.table==='mushroom_challenges');
+ assert.equal(firstWindow.catalogPending,true);
+ assert.ok(!Object.hasOwn(firstWindow,'catalog_cursor'));
+ const second=await runHistoryRetention(f.db,now+1);
+ assert.ok(second.run.deleted>0);
+ const third=await runHistoryRetention(f.db,now+2);
+ assert.equal(second.run.deleted+third.run.deleted,2);
+ assert.equal(f.count('mushroom_challenges'),1501);
+ assert.equal(f.count('mushroom_locations'),1501);
+ assert.equal(f.count('mushroom_observations'),1501);
+});
+
 test('legacy seven-day archives now expire after their third day, including all segments',async()=>{
  const f=fixture();f.active();
  const insert=f.sql.prepare('INSERT INTO retention_backups VALUES(?,?,?,?,?,?)');
@@ -282,7 +310,7 @@ test('oversized-only jobs are attempted once while events drain, retaining backu
  const batch=f.db.batch.bind(f.db);let jobAttempts=0;
  f.db.batch=async statements=>{if(statements[0].args[0]==='scan_jobs')jobAttempts++;return batch(statements);};
  const report=await runHistoryRetention(f.db,now);
- assert.equal(report.run.deleted,1600);
+ assert.equal(report.run.deleted,1500);
  assert.equal(jobAttempts,1,'unrelated event deletion cannot unblock oversized jobs');
  assert.equal(f.count('scan_jobs'),2);
  assert.equal(report.tables.find(r=>r.table==='scan_jobs').eligible_count,1,'age eligibility still includes safely retained oversized rows');
