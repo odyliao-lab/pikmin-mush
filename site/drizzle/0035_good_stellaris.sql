@@ -1,0 +1,1 @@
+ALTER TABLE `retention_table_stats` ADD `catalog_cursor` text;

@@ -6,7 +6,7 @@ import Link from 'next/link';
 import LevelCleanup from './level-cleanup';
 import JobCleanup from './job-cleanup';
 
-type Table={table:string;managed:string;eligible_count?:number;pendingCountLimit?:number;deleted_last_run?:number;last_error?:string;checked_at?:number};
+type Table={table:string;managed:string;eligible_count?:number;pendingCountLimit?:number;catalogWindow?:boolean;catalogPending?:boolean;deleted_last_run?:number;last_error?:string;checked_at?:number};
 
 type History={pendingTotal:number;targetPending:number;deletedLastRun:number;mode:string;tables:Table[];lastSucceededAt:number;run?:{profile:string;deleted:number;expiredBackupsDeleted:number}};
 
@@ -38,11 +38,12 @@ export default function RetentionClient(){
 
     const h:History=data.history;setHistory(h);total+=(h.run?.deleted||0)+(h.run?.expiredBackupsDeleted||0);setRemoved(total);
 
-    if(h.pendingTotal===0){setMessage('本次歷史清理盤點已歸零。');finished=true;break;}
+    const catalogPending=h.tables.some(t=>t.catalogWindow&&(t.catalogPending||!t.checked_at));
+    if(h.pendingTotal===0&&!catalogPending){setMessage('本次歷史清理盤點已歸零。');finished=true;break;}
 
-    if(!((h.run?.deleted||0)+(h.run?.expiredBackupsDeleted||0))){setMessage('本批沒有可安全移除的資料，已停止，請檢查相依資料或過大紀錄。');finished=true;break;}
+    if(!catalogPending&&!((h.run?.deleted||0)+(h.run?.expiredBackupsDeleted||0))){setMessage('本批沒有可安全移除的資料，已停止，請檢查相依資料或過大紀錄。');finished=true;break;}
 
-    setMessage('本批完成，短暫讓出資料庫後繼續下一批。');await new Promise(r=>setTimeout(r,3000));
+    setMessage('本批完成，短暫讓出資料庫後繼續下一批。');await new Promise(r=>setTimeout(r,12000));
 
    }
 
@@ -69,6 +70,8 @@ export default function RetentionClient(){
 
   <p><strong>待清理：{history?pendingLabel(history.pendingTotal,hasCountLimit):'—'} 筆</strong>　 本次已移除：{format(removed)} 筆</p>
 
+  <p>挑戰與地點採分頁盤點，待清理總數會隨掃描進度更新。</p>
+
   <p role="status" aria-live="polite">{message}</p>
 
   <button disabled={running||!history||history.mode!=='active'} onClick={clean} style={{padding:'12px 20px'}}>開始分批清理過期歷史</button>{' '}
@@ -79,7 +82,7 @@ export default function RetentionClient(){
 
   <table style={{width:'100%',textAlign:'left',borderCollapse:'collapse'}}><thead><tr><th>資料表</th><th>待清理</th><th>最近一輪移除</th><th>狀態</th></tr></thead>
 
-   <tbody>{history?.tables.filter(t=>t.managed==='extended'||t.managed==='backup').map(t=><tr key={t.table}><td>{t.table}</td><td>{pendingLabel(t.eligible_count||0,!!t.pendingCountLimit && t.pendingCountLimit===t.eligible_count)}</td><td>{format(t.deleted_last_run||0)}</td><td>{t.last_error||'無錯誤'}</td></tr>)}</tbody></table>
+   <tbody>{history?.tables.filter(t=>t.managed==='extended'||t.managed==='backup').map(t=><tr key={t.table}><td>{t.table}</td><td>{t.catalogWindow&&t.checked_at?'本頁 ':''}{t.checked_at?pendingLabel(t.eligible_count||0,!!t.pendingCountLimit && t.pendingCountLimit===t.eligible_count):'待盤點'}</td><td>{format(t.deleted_last_run||0)}</td><td>{t.last_error||'無錯誤'}</td></tr>)}</tbody></table>
 
  </main>;
 

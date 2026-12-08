@@ -376,7 +376,7 @@ export const retentionTableStats = sqliteTable('retention_table_stats', {
   eligibleCount:integer('eligible_count'),oldestEligibleAt:integer('oldest_eligible_at'),
   deletedLastRun:integer('deleted_last_run').notNull().default(0),
   checkedAt:integer('checked_at').notNull(),lastError:text('last_error').notNull().default(''),
-  databaseBytes:integer('database_bytes'),
+  databaseBytes:integer('database_bytes'),catalogCursor:text('catalog_cursor'),
 });
 export const retentionBackups = sqliteTable('retention_backups', {
   tableName:text('table_name').notNull(),rowKey:text('row_key').notNull(),rowJson:text('row_json').notNull(),

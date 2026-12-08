@@ -9,7 +9,10 @@ export const BACKUP_MS = RETENTION_MS;
 const POLICY = 'history-retention-v1-policy';
 const LEASE = 'history-retention-v1-run';
 export const CATCH_UP_TARGET = 10000;
-export const CATCH_UP_ROWS = 100000;
+export const CATCH_UP_ROWS = 3000;
+const ROUTINE_ROWS = 1500;
+const CATCH_UP_BATCH_ROWS = 750;
+const CATALOG_PAGE_ROWS = 1500;
 export const ARCHIVE_BATCH_ROWS = 5000;
 export const ARCHIVE_BATCH_BYTES = 2 * 1024 * 1024;
 const LOCK_MS = 300000;
@@ -26,7 +29,7 @@ const closedJob = `job_id IN (SELECT id FROM scan_jobs WHERE
   AND NOT EXISTS (SELECT 1 FROM scan_targets t WHERE t.job_id=scan_jobs.id
     AND t.status IN ('queued','leased')))`;
 export const RULES = [
-  {table:'scan_agent_events',key:'id',time:'at',days:RETENTION_DAYS,batch:500},
+  {table:'scan_agent_events',key:'id',time:'at',days:RETENTION_DAYS,batch:500,boundedCount:true},
   {table:'agent_power_pauses',key:'key',time:'resumed_at',days:RETENTION_DAYS,batch:250,
     where:'resumed_at IS NOT NULL AND resumed_at<? AND received_at<?',bindings:2},
   {table:'copy_audit_events',key:'id',time:'at',days:RETENTION_DAYS,scale:1000,batch:250},
@@ -36,7 +39,7 @@ export const RULES = [
       WHERE t.verification_batch=report_audit_events.batch AND t.status IN ('queued','leased'))`},
   {table:'scan_logs',key:'id',time:'at',days:RETENTION_DAYS,batch:250,
     where:`${closedJob} AND at<?`,bindings:2},
-  {table:'scan_targets',key:'id',time:'updated_at',days:RETENTION_DAYS,batch:250,
+  {table:'scan_targets',key:'id',time:'updated_at',days:RETENTION_DAYS,batch:250,boundedCount:true,
     where:`${closedJob} AND status IN ('completed','failed','cancelled') AND updated_at<?`,bindings:2},
   {table:'scan_rotation_runs',key:'schedule_date',time:'updated_at',days:RETENTION_DAYS,batch:100,
     where:`updated_at<? AND status IN ('completed','failed')
@@ -49,12 +52,12 @@ export const RULES = [
       AND NOT EXISTS (SELECT 1 FROM scan_logs l WHERE l.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_target_history h WHERE h.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_rotation_runs r WHERE r.job_id=scan_jobs.id)`},
-  {table:'mushroom_challenges',key:'key',time:'first_recorded_at',days:RETENTION_DAYS,batch:1000,bindings:2,boundedCount:true,
+  {table:'mushroom_challenges',key:'key',time:'first_recorded_at',days:RETENTION_DAYS,batch:1000,bindings:2,catalog:true,
     where:`first_recorded_at<? AND last_observed_at<?
       AND NOT EXISTS (SELECT 1 FROM mushroom_observations o WHERE o.challenge_key=mushroom_challenges.key)
       AND NOT EXISTS (SELECT 1 FROM mushrooms m WHERE m.id=mushroom_challenges.location_id
         AND COALESCE(m.start_ms,0)=mushroom_challenges.start_ms)`},
-  {table:'mushroom_locations',key:'id',textKey:true,time:'last_recorded_at',days:RETENTION_DAYS,batch:500,boundedCount:true,
+  {table:'mushroom_locations',key:'id',textKey:true,time:'last_recorded_at',days:RETENTION_DAYS,batch:500,catalog:true,
     where:`last_recorded_at<?
       AND NOT EXISTS (SELECT 1 FROM mushroom_challenges c WHERE c.location_id=mushroom_locations.id)
       AND NOT EXISTS (SELECT 1 FROM mushrooms m WHERE m.id=mushroom_locations.id)`},
@@ -187,10 +190,36 @@ export async function readHistoryRetention(db, now=Date.now()) {
     targetPending:CATCH_UP_TARGET,deletedLastRun:Number(run?.last_deleted||0),
     databaseBytes:rows.results.reduce((n,r)=>Math.max(n,Number(r.database_bytes||0)),0)||null,
     tables:INVENTORY.map(rule=>({table:rule.table,policyDays:rule.days,managed:rule.managed,
-      ...(rows.results.find(r=>r.table_name===rule.table)||{}),
+      ...publicTableStats(rows.results.find(r=>r.table_name===rule.table)),
+      ...(rule.catalog ? {catalogWindow:true} : {}),
       ...(rule.boundedCount ? {pendingCountLimit:CATCH_UP_TARGET+1} : {})})),
     protectedTables:['agent_upload_receipts'],
-    note:'Counts are cached snapshots. Live references protect mushroom identities, and receipt anchors do not expire.'};
+    note:'Counts are cached snapshots. Catalog counts cover only the current window. Live references protect mushroom identities, and receipt anchors do not expire.'};
+}
+
+function publicTableStats(stats) {
+  if(!stats)return {};
+  const {catalog_cursor, ...publicStats}=stats;
+  return {...publicStats,catalogPending:catalog_cursor!=null};
+}
+
+// Scan catalog primary keys in small pages. A page of referenced locations
+// must not cause a search through the full catalog for one eligible location.
+async function catalogPage(db,rule) {
+  const stats=await db.prepare('SELECT catalog_cursor FROM retention_table_stats WHERE table_name=?').bind(rule.table).first();
+  const after=stats?.catalog_cursor??null;
+  const key=identifier(rule.key), table=identifier(rule.table);
+  const range=after===null?'':`WHERE ${key}>?`;
+  const page=await db.prepare(`SELECT MAX(row_key) AS last_key,COUNT(*) AS n FROM (
+    SELECT ${key} AS row_key FROM ${table} ${range} ORDER BY ${key} LIMIT ?)`)
+    .bind(...(after===null?[]:[after]),CATALOG_PAGE_ROWS+1).first();
+  return {after,last:page.last_key,more:Number(page.n)>CATALOG_PAGE_ROWS};
+}
+
+function catalogRange(key,page) {
+  if(page.last===null)return {sql:'0',args:[]};
+  return page.after===null ? {sql:`${key}<=?`,args:[page.last]}
+    : {sql:`${key}>? AND ${key}<=?`,args:[page.after,page.last]};
 }
 
 // D1 batches are atomic: backup failure rolls back the deletion. JSON is built
@@ -203,7 +232,9 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
   if(!columns.length) throw Error('retention table schema unavailable');
   const json=`json_object(${columns.map(c=>`'${c.name.replaceAll("'","''")}',${identifier(c.name)}`).join(',')})`;
   const p=predicate(rule,now), key=identifier(rule.key), table=identifier(rule.table);
-  const orderedIndex={scan_targets:'scan_targets_retention_idx',scan_jobs:'scan_jobs_finished_idx',
+  const window=context.window?catalogRange(key,context.window):null;
+  const ordering=window?key:`${identifier(rule.time)},${key}`;
+  const orderedIndex=window?undefined:{scan_targets:'scan_targets_retention_idx',scan_jobs:'scan_jobs_finished_idx',
     mushroom_challenges:'mushroom_challenges_discovery_idx'}[rule.table];
   const orderedSource=orderedIndex?`${table} INDEXED BY ${orderedIndex}`:table;
   const guard=context.owner?` AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`:'';
@@ -211,11 +242,11 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
   // Bound BOTH row count and aggregate recovery JSON. A large row can never
   // turn a nominal 5k batch into a multi-gigabyte write transaction.
   const select=`SELECT row_key FROM (SELECT row_key,
-    SUM(row_bytes) OVER(ORDER BY row_time,row_key) AS total_bytes FROM (
+    SUM(row_bytes) OVER(ORDER BY ${window?'row_key':'row_time,row_key'}) AS total_bytes FROM (
       SELECT ${key} AS row_key,${identifier(rule.time)} AS row_time,
-        length(CAST(${json} AS BLOB)) AS row_bytes FROM ${orderedSource} WHERE ${p.sql}
+        length(CAST(${json} AS BLOB)) AS row_bytes FROM ${orderedSource} WHERE ${window?`${window.sql} AND `:''}${p.sql}
         AND length(CAST(${json} AS BLOB))<=500000${guard}
-        ORDER BY ${identifier(rule.time)},${key} LIMIT ?)) WHERE total_bytes<=${ARCHIVE_BATCH_BYTES}`;
+        ORDER BY ${ordering} LIMIT ?)) WHERE total_bytes<=${ARCHIVE_BATCH_BYTES}`;
   // Keep the live key bare so SQLite can delete only the backed-up keys by
   // primary-key lookup, rather than rescan every old row for each small batch.
   const backupKey=rule.key==='id'&&!rule.textKey?'CAST(row_key AS INTEGER)':'row_key';
@@ -225,7 +256,7 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
       SELECT ?,CAST(${key} AS TEXT),${json},?,?,? FROM ${table} WHERE ${key} IN (${select})
       ON CONFLICT(table_name,row_key) DO UPDATE SET row_json=excluded.row_json,
         archived_at=excluded.archived_at,expires_at=excluded.expires_at,batch_id=excluded.batch_id`)
-      .bind(rule.table,now,now+BACKUP_MS,token,...p.args,...guardArgs,limit),
+      .bind(rule.table,now,now+BACKUP_MS,token,...(window?.args||[]),...p.args,...guardArgs,limit),
     db.prepare(`DELETE FROM ${table} WHERE ${p.sql}${guard} AND ${key} IN
       (SELECT ${backupKey} FROM retention_backups WHERE table_name=? AND batch_id=? AND expires_at>?)`)
       .bind(...p.args,...guardArgs,rule.table,token,now),
@@ -290,15 +321,21 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
     const dryRun=initial.mode==='dry_run';
     const catchUp=!dryRun&&(options.catchUp===true||initial.pendingTotal>CATCH_UP_TARGET||
       initial.tables.some(t=>t.managed==='backup'&&Number(t.eligible_count)>CATCH_UP_TARGET));
-    const maxRows=catchUp?CATCH_UP_ROWS:2000;
-    const maxMs=Math.min(options.maxMs??15000,15000);
+    const maxRows=catchUp?CATCH_UP_ROWS:ROUTINE_ROWS;
+    const maxMs=Math.min(options.maxMs??8000,8000);
     const inBudget=()=>clock()-began<maxMs;
-    const depleted=new Set(),columns=new Map(),deleted=new Map(),tableErrors=new Map();
+    const depleted=new Set(),columns=new Map(),deleted=new Map(),tableErrors=new Map(),catalogPages=new Map();
     runStage='backup_expiry';
     const expiry=await db.prepare(`DELETE FROM retention_backups WHERE (table_name,row_key) IN
-      (SELECT table_name,row_key FROM retention_backups WHERE archived_at<=? OR expires_at<=? ORDER BY expires_at LIMIT ?)
+      (SELECT table_name,row_key FROM (
+        SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_archived_idx
+          WHERE archived_at<=? ORDER BY archived_at LIMIT ?)
+        UNION
+        SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_expiry_idx
+          WHERE expires_at<=? ORDER BY expires_at LIMIT ?)
+      ) LIMIT ?)
       AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`)
-      .bind(now-BACKUP_MS,now,catchUp?10000:2000,owner,clock()).run();
+      .bind(now-BACKUP_MS,500,now,500,500,owner,clock()).run();
     backupDeleted=Number(expiry.meta.changes||0);
     const offset=Math.floor(now/900000)%RULES.length;
     const ordered=[...RULES.slice(offset),...RULES.slice(0,offset)];
@@ -312,14 +349,16 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
         if(!await owned())throw Error('retention lease lost');
         try {
           if(!columns.has(rule.table))columns.set(rule.table,(await db.prepare(`PRAGMA table_info(${identifier(rule.table)})`).all()).results);
-          const n=await archiveAndPrune(db,rule,now,Math.min(catchUp?ARCHIVE_BATCH_ROWS:rule.batch,maxRows-totalDeleted),
-            {owner,clock,columns:columns.get(rule.table)});
+          const window=rule.catalog?await catalogPage(db,rule):null;
+          if(window)catalogPages.set(rule.table,window);
+          const batchRows=catchUp?Math.max(rule.batch,CATCH_UP_BATCH_ROWS):rule.batch;
+          const n=await archiveAndPrune(db,rule,now,Math.min(batchRows,maxRows-totalDeleted),
+            {owner,clock,window,columns:columns.get(rule.table)});
           totalDeleted+=n;progress+=n;deleted.set(rule.table,(deleted.get(rule.table)||0)+n);
-          if(n===0)depleted.add(rule.table); // byte-limited partial batches may still have work
+          if(n===0||window)depleted.add(rule.table); // byte-limited partial batches may still have work
           // Empty/oversize-only jobs need not be rescanned every events round.
           // Retry them only when this pass actually removes a parent blocker.
           if(n>0&&['scan_logs','scan_targets','scan_rotation_runs'].includes(rule.table))depleted.delete('scan_jobs');
-          if(n>0&&rule.table==='mushroom_challenges')depleted.delete('mushroom_locations');
         }catch {
           failed=true;depleted.add(rule.table);tableErrors.set(rule.table,'archive_and_delete');
           await db.prepare(`INSERT INTO retention_table_stats(table_name,checked_at,last_error) VALUES (?,?,'archive_and_delete')
@@ -332,6 +371,8 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
     // Accurate backlog for all modified tables even if the deletion budget was
     // reached. Untouched inventory rotates on ordinary scheduled maintenance.
     const inventory=[...ordered,...INVENTORY.filter(r=>r.managed!=='extended')];
+    // Avoid bunching daily full-table censuses on the same request.
+    let censusAvailable=true;
     for(const rule of inventory) {
       if(!deleted.has(rule.table)&&!inBudget())continue;
       if(!await owned())throw Error('retention lease lost');
@@ -340,30 +381,35 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
         const old=await db.prepare('SELECT * FROM retention_table_stats WHERE table_name=?').bind(rule.table).first();
         let count=old?.row_count??null,countedAt=Number(old?.counted_at||0),bytes=old?.database_bytes??null;
         let previousCount=old?.previous_row_count??null,previousAt=old?.previous_counted_at??null;
-        if(!countedAt||now-countedAt>=DAY) {
+        if((!countedAt||now-countedAt>=DAY)&&(dryRun||censusAvailable)) {
+          censusAvailable=false;
           const census=await db.prepare(`SELECT COUNT(*) AS total FROM ${identifier(rule.table)}`).all();
           previousCount=count;previousAt=countedAt||null;count=Number(census.results[0].total);countedAt=now;
           if(Number(census.meta?.size_after)>0)bytes=Number(census.meta.size_after);
         }
-        stage='backlog';let eligible=0,oldest=null;
+        stage='backlog';let eligible=0,oldest=null,cursor=null;
         if(rule.days!==null) {
           const p=predicate(rule,now);
           const time=identifier(rule.time);
           const source=identifier(rule.table);
+          const page=rule.catalog?(catalogPages.get(rule.table)??await catalogPage(db,rule)):null;
+          const window=page?catalogRange(identifier(rule.key),page):null;
           const row=await db.prepare(rule.boundedCount
             ? `SELECT COUNT(*) AS count,MIN(${time}) AS oldest FROM (
                 SELECT ${time} FROM ${source} WHERE ${p.sql} LIMIT ${CATCH_UP_TARGET+1})`
-            : `SELECT COUNT(*) AS count,MIN(${time}) AS oldest FROM ${source} WHERE ${p.sql}`)
-            .bind(...p.args).first();
+            : `SELECT COUNT(*) AS count,MIN(${time}) AS oldest FROM ${source}
+                WHERE ${window?`${window.sql} AND `:''}${p.sql}`)
+            .bind(...(window?.args||[]),...p.args).first();
+          if(page)cursor=Number(row.count)>0?page.after:page.more?page.last:null;
           eligible=Number(row.count);oldest=row.oldest===null?null:Number(row.oldest)*(rule.scale||1);
         }
         await db.prepare(`INSERT INTO retention_table_stats
-          (table_name,row_count,counted_at,previous_row_count,previous_counted_at,eligible_count,oldest_eligible_at,deleted_last_run,checked_at,last_error,database_bytes)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(table_name) DO UPDATE SET row_count=excluded.row_count,counted_at=excluded.counted_at,
+          (table_name,row_count,counted_at,previous_row_count,previous_counted_at,eligible_count,oldest_eligible_at,deleted_last_run,checked_at,last_error,database_bytes,catalog_cursor)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(table_name) DO UPDATE SET row_count=excluded.row_count,counted_at=excluded.counted_at,
           previous_row_count=excluded.previous_row_count,previous_counted_at=excluded.previous_counted_at,
           eligible_count=excluded.eligible_count,oldest_eligible_at=excluded.oldest_eligible_at,
-          deleted_last_run=excluded.deleted_last_run,checked_at=excluded.checked_at,last_error=excluded.last_error,database_bytes=excluded.database_bytes`)
-          .bind(rule.table,count,countedAt,previousCount,previousAt,eligible,oldest,(rule.managed==='backup'?backupDeleted:deleted.get(rule.table)||0),now,tableErrors.get(rule.table)||'',bytes).run();
+          deleted_last_run=excluded.deleted_last_run,checked_at=excluded.checked_at,last_error=excluded.last_error,database_bytes=excluded.database_bytes,catalog_cursor=excluded.catalog_cursor`)
+          .bind(rule.table,count,countedAt,previousCount,previousAt,eligible,oldest,(rule.managed==='backup'?backupDeleted:deleted.get(rule.table)||0),now,tableErrors.get(rule.table)||'',bytes,cursor).run();
       }catch {
         failed=true;
         await db.prepare(`INSERT INTO retention_table_stats(table_name,checked_at,last_error) VALUES(?,?,?)
