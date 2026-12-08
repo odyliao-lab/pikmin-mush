@@ -5,6 +5,7 @@ import {Script} from 'node:vm';
 import ts from 'typescript';
 import * as ids from '../lib/scan-identifiers.mjs';
 import {scanEvidence} from '../lib/scan-evidence.mjs';
+import * as retentionPolicy from '../lib/retention-policy.mjs';
 
 function load(path, dependencies) {
   const exports = {};
@@ -69,7 +70,7 @@ test('real v2 ACK route forwards exact identities and preserves retry/lease stat
 });
 
 test('online heartbeats do not hide prolonged unfinished targets; paused/idle remain distinct', () => {
-  const {agentHealth} = load('../lib/metrics.ts', {'/cloud': {}});
+  const {agentHealth} = load('../lib/metrics.ts', {'/cloud': {},'/retention-policy.mjs':retentionPolicy});
   const now = 10000000;
   const row = {enabled: 1, paused: 0, last_seen: now, last_data_at: now,
     last_target_at: now - 61 * 60000, no_data_streak: 0, current_target_id: 1000395,
@@ -86,7 +87,7 @@ test('online heartbeats do not hide prolonged unfinished targets; paused/idle re
 });
 
 test('an unconfirmed scan cannot make the fleet soak verdict pass', () => {
-  const {soakVerdict} = load('../lib/metrics.ts', {'/cloud': {}});
+  const {soakVerdict} = load('../lib/metrics.ts', {'/cloud': {},'/retention-policy.mjs':retentionPolicy});
   assert.equal(soakVerdict(true, 0, 0, 1), 'collecting');
   assert.equal(soakVerdict(true, 1, 0, 1), 'fail');
   assert.equal(soakVerdict(true, 0, 1, 1), 'warn');

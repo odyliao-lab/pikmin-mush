@@ -62,12 +62,12 @@ test('backup/delete failure rolls back both; limits and byte cap never discard u
  assert.equal(f.sql.prepare("SELECT level FROM mushrooms WHERE id='oversize'").get().level,2);
 });
 
-test('recovery never overwrites a later large snapshot and expires after7days',async()=>{
+test('recovery never overwrites a later large snapshot and expires after three days',async()=>{
  const f=fixture(),now=1700000000000;await archiveExcludedMushrooms(f.db,'mushrooms',now);
  f.sql.exec("INSERT INTO mushrooms VALUES('row-2',3,'new-large')");
  assert.equal(await restoreMushroomLevelBackup(f.db,'mushrooms','row-2',now+1),false);
  assert.equal(f.sql.prepare("SELECT payload FROM mushrooms WHERE id='row-2'").get().payload,'new-large');
- assert.equal(await restoreMushroomLevelBackup(f.db,'mushrooms','row-1',now+7*86400000),false);
+ assert.equal(await restoreMushroomLevelBackup(f.db,'mushrooms','row-1',now+3*86400000),false);
 });
 
 test('aggregate recovery JSON stays below2MiB even for a5k-row batch',async()=>{

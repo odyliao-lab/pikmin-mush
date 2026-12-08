@@ -1,3 +1,4 @@
+import {RETENTION_MS} from '../../../../lib/retention-policy.mjs';
 import { adminAuthorized, controllerAuthorized, ensureSchema, noStoreJson, runtime } from "../../../../lib/cloud";
 import { planDailyRotation } from "../../../../lib/rotation-plan.mjs";
 import { COUNTRY_PACK_CATALOG } from "../../../../lib/scan-plans";
@@ -16,10 +17,10 @@ export async function GET(request: Request) {
   if (params.get('view')==='comparison') {
     let window;
     try { window=comparisonWindow(params,now,Number(epoch?.last_run_at??now)); }
-    catch { return noStoreJson({error:'Invalid comparison window: provide from/to milliseconds, 1h–7d, within corrected history and not in the future'},400); }
+    catch { return noStoreJson({error:'Invalid comparison window: provide from/to milliseconds, 1h–3d, within corrected history and not in the future'},400); }
     return noStoreJson(await buildAllocationComparison(db,window));
   }
-  const since=Math.max(now-7*86400000,Number(epoch?.last_run_at ?? now));
+  const since=Math.max(now-RETENTION_MS,Number(epoch?.last_run_at ?? now));
   const [effort,opportunities,integrity,agents]=await Promise.all([
     db.prepare(`${TARGET_HISTORY_CTE} SELECT t.country, COUNT(*) AS targets, SUM(e.duration_ms) AS scan_ms
       FROM scan_agent_events e JOIN durable_targets t ON e.target_id=t.id

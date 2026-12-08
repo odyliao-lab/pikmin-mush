@@ -9,6 +9,6 @@ export async function GET(request:Request) {
   if(!epoch?.last_run_at)return noStoreJson({error:'corrected history not initialized'},503);
   let window;
   try{window=comparisonWindow(new URL(request.url).searchParams,now,Number(epoch.last_run_at));}
-  catch{return noStoreJson({error:'Provide a 1h–7d from/to millisecond window within corrected history'},400);}
+  catch{return noStoreJson({error:'Provide a 1h–3d from/to millisecond window within corrected history'},400);}
   return noStoreJson(await buildCityComparison(db,window));
 }

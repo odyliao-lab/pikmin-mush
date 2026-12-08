@@ -281,7 +281,7 @@ test("bounds mushroom retention without making concurrent uploads purge repeated
 
   assert.match(schema, /maintenanceState/);
   assert.match(schema, /mushrooms_last_seen_id_idx/);
-  assert.match(cloud, /MUSHROOM_RETENTION_SECONDS = 7 \* 24 \* 60 \* 60/);
+  assert.match(cloud, /MUSHROOM_RETENTION_SECONDS = RETENTION_MS \/ 1000/);
   assert.match(cloud, /LEVEL_TWO_THREE_INVALID_AFTER_SECONDS = 2 \* 24 \* 60 \* 60/);
   assert.match(cloud, /SET mushroom_status='invalid', invalidated_at=\?/);
   assert.match(cloud, /level IN \(2, 3\) AND first_seen < \?/);

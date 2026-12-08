@@ -1,9 +1,11 @@
+import {DAY_MS, RETENTION_DAYS, RETENTION_MS} from './retention-policy.mjs';
+
 // Additional retention is isolated from game/auth/upload state. All identifiers
 // originate in this allowlist, never in a request. Epochs exposed by this module
 // are milliseconds; legacy mushroom timestamps are converted explicitly.
-export const DAY = 86_400_000;
+export const DAY = DAY_MS;
 export const DRY_RUN_MS = 2 * DAY;
-export const BACKUP_MS = 7 * DAY;
+export const BACKUP_MS = RETENTION_MS;
 const POLICY = 'history-retention-v1-policy';
 const LEASE = 'history-retention-v1-run';
 export const CATCH_UP_TARGET = 10000;
@@ -24,42 +26,52 @@ const closedJob = `job_id IN (SELECT id FROM scan_jobs WHERE
   AND NOT EXISTS (SELECT 1 FROM scan_targets t WHERE t.job_id=scan_jobs.id
     AND t.status IN ('queued','leased')))`;
 export const RULES = [
-  {table:'scan_agent_events',key:'id',time:'at',days:14,batch:500},
-  {table:'agent_power_pauses',key:'key',time:'resumed_at',days:30,batch:250,
+  {table:'scan_agent_events',key:'id',time:'at',days:RETENTION_DAYS,batch:500},
+  {table:'agent_power_pauses',key:'key',time:'resumed_at',days:RETENTION_DAYS,batch:250,
     where:'resumed_at IS NOT NULL AND resumed_at<? AND received_at<?',bindings:2},
-  {table:'copy_audit_events',key:'id',time:'at',days:30,scale:1000,batch:250},
-  {table:'public_usage_events',key:'id',time:'at',days:30,scale:1000,batch:250},
-  {table:'report_audit_events',key:'key',time:'at',days:30,batch:250,
+  {table:'copy_audit_events',key:'id',time:'at',days:RETENTION_DAYS,scale:1000,batch:250},
+  {table:'public_usage_events',key:'id',time:'at',days:RETENTION_DAYS,scale:1000,batch:250},
+  {table:'report_audit_events',key:'key',time:'at',days:RETENTION_DAYS,batch:250,
     where:`at<? AND NOT EXISTS (SELECT 1 FROM scan_targets t
       WHERE t.verification_batch=report_audit_events.batch AND t.status IN ('queued','leased'))`},
-  {table:'scan_logs',key:'id',time:'at',days:30,batch:250,
+  {table:'scan_logs',key:'id',time:'at',days:RETENTION_DAYS,batch:250,
     where:`${closedJob} AND at<?`,bindings:2},
-  {table:'scan_targets',key:'id',time:'updated_at',days:30,batch:250,
+  {table:'scan_targets',key:'id',time:'updated_at',days:RETENTION_DAYS,batch:250,
     where:`${closedJob} AND status IN ('completed','failed','cancelled') AND updated_at<?`,bindings:2},
-  {table:'scan_rotation_runs',key:'schedule_date',time:'updated_at',days:90,batch:100,
+  {table:'scan_rotation_runs',key:'schedule_date',time:'updated_at',days:RETENTION_DAYS,batch:100,
     where:`updated_at<? AND status IN ('completed','failed')
       AND NOT EXISTS (SELECT 1 FROM scan_jobs j WHERE j.id=job_id
         AND j.status IN ('queued','running','paused'))`},
-  {table:'scan_jobs',key:'id',time:'finished_at',days:30,batch:5,
+  {table:'scan_jobs',key:'id',time:'finished_at',days:RETENTION_DAYS,batch:5,
     where:`finished_at>0 AND finished_at<? AND status IN ('completed','cancelled','failed')
       AND id<>(SELECT MAX(id) FROM scan_jobs)
       AND NOT EXISTS (SELECT 1 FROM scan_targets t WHERE t.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_logs l WHERE l.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_target_history h WHERE h.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_rotation_runs r WHERE r.job_id=scan_jobs.id)`},
+  {table:'mushroom_challenges',key:'key',time:'first_recorded_at',days:RETENTION_DAYS,batch:1000,bindings:2,boundedCount:true,
+    where:`first_recorded_at<? AND last_observed_at<?
+      AND NOT EXISTS (SELECT 1 FROM mushroom_observations o WHERE o.challenge_key=mushroom_challenges.key)
+      AND NOT EXISTS (SELECT 1 FROM mushrooms m WHERE m.id=mushroom_challenges.location_id
+        AND COALESCE(m.start_ms,0)=mushroom_challenges.start_ms)`},
+  {table:'mushroom_locations',key:'id',textKey:true,time:'last_recorded_at',days:RETENTION_DAYS,batch:500,boundedCount:true,
+    where:`last_recorded_at<?
+      AND NOT EXISTS (SELECT 1 FROM mushroom_challenges c WHERE c.location_id=mushroom_locations.id)
+      AND NOT EXISTS (SELECT 1 FROM mushrooms m WHERE m.id=mushroom_locations.id)`},
 ].map(rule=>({...rule,managed:'extended'}));
 export const INVENTORY = [
-  {table:'mushrooms',time:'last_seen',days:7,scale:1000,managed:'existing'},
-  {table:'mushroom_observations',time:'received_at',days:7,scale:1000,managed:'existing'},
-  {table:'scan_target_history',time:'archived_at',days:8,managed:'existing'},
+  {table:'mushrooms',time:'last_seen',days:RETENTION_DAYS,scale:1000,managed:'existing'},
+  {table:'mushroom_observations',time:'received_at',days:RETENTION_DAYS,scale:1000,managed:'existing'},
+  {table:'scan_target_history',time:'archived_at',days:RETENTION_DAYS,managed:'existing'},
   ...RULES.map(r=>({...r,managed:'extended'})),
-  ...['mushroom_challenges','mushroom_locations','agent_upload_receipts']
-    .map(table=>({table,days:null,managed:'protected'})),
-  {table:'retention_backups',time:'archived_at',days:7,managed:'backup'},
+  {table:'agent_upload_receipts',days:null,managed:'protected'},
+  {table:'retention_backups',time:'archived_at',days:RETENTION_DAYS,managed:'backup',
+    where:'(archived_at<=? OR expires_at<=?)'},
 ];
 const identifier = name => `"${name.replaceAll('"','""')}"`;
 function predicate(rule, now) {
   const cutoff = Math.floor((now-rule.days*DAY)/(rule.scale||1));
+  if (rule.managed==='backup') return {sql:rule.where,args:[cutoff,now]};
   return {sql:rule.where||`${rule.time}<?`,args:Array(rule.bindings||1).fill(cutoff)};
 }
 
@@ -104,7 +116,7 @@ export async function archiveSelectedJob(db, id, updatedAt, clock=Date.now) {
     throw Error('invalid job selection');
   const now = clock(), cutoff = now-jobRule.days*DAY, rowKey = String(id);
   const existing = await db.prepare(`SELECT row_json FROM retention_backups
-    WHERE table_name='scan_jobs' AND row_key=? AND expires_at>?`).bind(rowKey,now).first();
+    WHERE table_name='scan_jobs' AND row_key=? AND expires_at>? AND archived_at>?`).bind(rowKey,now,now-BACKUP_MS).first();
   if (existing) return {result:'archive_exists'};
   const {results:columns} = await db.prepare('PRAGMA table_info("scan_jobs")').all();
   if (!columns.some(c=>c.name==='id') || columns.length>60) throw Error('job schema unavailable');
@@ -168,16 +180,17 @@ export async function readHistoryRetention(db, now=Date.now()) {
   const run=await db.prepare('SELECT * FROM maintenance_state WHERE name=?').bind(LEASE).first();
   const started=Number(policy?.last_run_at||0), activatesAt=started ? started+DRY_RUN_MS : 0;
   return {mode:!started?'not_started':now<activatesAt?'dry_run':'active',startedAt:started,
-    activatesAt,backupDays:7,statisticsMaxAgeHours:24,
+    activatesAt,backupDays:RETENTION_DAYS,statisticsMaxAgeHours:24,
     lastRunAt:Number(run?.last_run_at||0),lastSucceededAt:Number(run?.last_succeeded_at||0),
     consecutiveFailures:Number(run?.consecutive_failures||0),lastDurationMs:Number(run?.last_duration_ms||0),
     pendingTotal:pendingOf(rows.results.map(r=>({...r,managed:RULES.some(t=>t.table===r.table_name)?'extended':r.table_name==='retention_backups'?'backup':''}))),
     targetPending:CATCH_UP_TARGET,deletedLastRun:Number(run?.last_deleted||0),
     databaseBytes:rows.results.reduce((n,r)=>Math.max(n,Number(r.database_bytes||0)),0)||null,
     tables:INVENTORY.map(rule=>({table:rule.table,policyDays:rule.days,managed:rule.managed,
-      ...(rows.results.find(r=>r.table_name===rule.table)||{})})),
-    protectedTables:['mushroom_challenges','mushroom_locations','agent_upload_receipts'],
-    note:'Counts are cached snapshots, not upload totals. Protected identities and receipt anchors are not expired.'};
+      ...(rows.results.find(r=>r.table_name===rule.table)||{}),
+      ...(rule.boundedCount ? {pendingCountLimit:CATCH_UP_TARGET+1} : {})})),
+    protectedTables:['agent_upload_receipts'],
+    note:'Counts are cached snapshots. Live references protect mushroom identities, and receipt anchors do not expire.'};
 }
 
 // D1 batches are atomic: backup failure rolls back the deletion. JSON is built
@@ -190,7 +203,8 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
   if(!columns.length) throw Error('retention table schema unavailable');
   const json=`json_object(${columns.map(c=>`'${c.name.replaceAll("'","''")}',${identifier(c.name)}`).join(',')})`;
   const p=predicate(rule,now), key=identifier(rule.key), table=identifier(rule.table);
-  const orderedIndex={scan_targets:'scan_targets_retention_idx',scan_jobs:'scan_jobs_finished_idx'}[rule.table];
+  const orderedIndex={scan_targets:'scan_targets_retention_idx',scan_jobs:'scan_jobs_finished_idx',
+    mushroom_challenges:'mushroom_challenges_discovery_idx'}[rule.table];
   const orderedSource=orderedIndex?`${table} INDEXED BY ${orderedIndex}`:table;
   const guard=context.owner?` AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`:'';
   const guardArgs=context.owner?[context.owner,context.clock?context.clock():Date.now()]:[];
@@ -204,7 +218,7 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
         ORDER BY ${identifier(rule.time)},${key} LIMIT ?)) WHERE total_bytes<=${ARCHIVE_BATCH_BYTES}`;
   // Keep the live key bare so SQLite can delete only the backed-up keys by
   // primary-key lookup, rather than rescan every old row for each small batch.
-  const backupKey=rule.key==='id'?'CAST(row_key AS INTEGER)':'row_key';
+  const backupKey=rule.key==='id'&&!rule.textKey?'CAST(row_key AS INTEGER)':'row_key';
   const token=crypto.randomUUID();
   const result=await db.batch([
     db.prepare(`INSERT INTO retention_backups(table_name,row_key,row_json,archived_at,expires_at,batch_id)
@@ -224,7 +238,7 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
 export async function restoreRetentionBackup(db, table, rowKey, now=Date.now()) {
   if(!RULES.some(rule=>rule.table===table)) throw Error('retention table not allowed');
   const backup=await db.prepare(`SELECT row_json,batch_id,expires_at FROM retention_backups
-    WHERE table_name=? AND row_key=? AND expires_at>?`).bind(table,String(rowKey),now).first();
+    WHERE table_name=? AND row_key=? AND expires_at>? AND archived_at>?`).bind(table,String(rowKey),now,now-BACKUP_MS).first();
   if(!backup) return false;
   let row=JSON.parse(backup.row_json);
   if (table==='scan_jobs' && row.format===JOB_ARCHIVE_FORMAT) {
@@ -282,9 +296,9 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
     const depleted=new Set(),columns=new Map(),deleted=new Map(),tableErrors=new Map();
     runStage='backup_expiry';
     const expiry=await db.prepare(`DELETE FROM retention_backups WHERE (table_name,row_key) IN
-      (SELECT table_name,row_key FROM retention_backups WHERE expires_at<? ORDER BY expires_at LIMIT ?)
+      (SELECT table_name,row_key FROM retention_backups WHERE archived_at<=? OR expires_at<=? ORDER BY expires_at LIMIT ?)
       AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`)
-      .bind(now,catchUp?10000:2000,owner,clock()).run();
+      .bind(now-BACKUP_MS,now,catchUp?10000:2000,owner,clock()).run();
     backupDeleted=Number(expiry.meta.changes||0);
     const offset=Math.floor(now/900000)%RULES.length;
     const ordered=[...RULES.slice(offset),...RULES.slice(0,offset)];
@@ -305,6 +319,7 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
           // Empty/oversize-only jobs need not be rescanned every events round.
           // Retry them only when this pass actually removes a parent blocker.
           if(n>0&&['scan_logs','scan_targets','scan_rotation_runs'].includes(rule.table))depleted.delete('scan_jobs');
+          if(n>0&&rule.table==='mushroom_challenges')depleted.delete('mushroom_locations');
         }catch {
           failed=true;depleted.add(rule.table);tableErrors.set(rule.table,'archive_and_delete');
           await db.prepare(`INSERT INTO retention_table_stats(table_name,checked_at,last_error) VALUES (?,?,'archive_and_delete')
@@ -333,7 +348,13 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
         stage='backlog';let eligible=0,oldest=null;
         if(rule.days!==null) {
           const p=predicate(rule,now);
-          const row=await db.prepare(`SELECT COUNT(*) AS count,MIN(${identifier(rule.time)}) AS oldest FROM ${identifier(rule.table)} WHERE ${p.sql}`).bind(...p.args).first();
+          const time=identifier(rule.time);
+          const source=identifier(rule.table);
+          const row=await db.prepare(rule.boundedCount
+            ? `SELECT COUNT(*) AS count,MIN(${time}) AS oldest FROM (
+                SELECT ${time} FROM ${source} WHERE ${p.sql} LIMIT ${CATCH_UP_TARGET+1})`
+            : `SELECT COUNT(*) AS count,MIN(${time}) AS oldest FROM ${source} WHERE ${p.sql}`)
+            .bind(...p.args).first();
           eligible=Number(row.count);oldest=row.oldest===null?null:Number(row.oldest)*(rule.scale||1);
         }
         await db.prepare(`INSERT INTO retention_table_stats

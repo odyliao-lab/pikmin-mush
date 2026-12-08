@@ -1,4 +1,4 @@
-import {DAY} from './history-retention.mjs';
+import {RETENTION_MS} from './retention-policy.mjs';
 
 // Fixed scan_jobs schema only: schema drift fails closed rather than measuring
 // an incomplete recovery record. No row payload or caller SQL leaves D1.
@@ -43,7 +43,7 @@ export async function diagnoseHistoryJobs(db, after=0, now=Date.now(), clock=Dat
  const count=name=>{result.categories[name]=(result.categories[name]||0)+1;};
  for(const row of candidates.slice(0,DIAGNOSTIC_ROWS)) {
   if(timedOut()){result.stopReason='time_budget';break;}
-  const state=await db.prepare(`SELECT ${category} AS category FROM scan_jobs WHERE id=?`).bind(now-30*DAY,row.id).first();
+  const state=await db.prepare(`SELECT ${category} AS category FROM scan_jobs WHERE id=?`).bind(now-RETENTION_MS,row.id).first();
   cursor=row.id;result.scanned++;
   if(!state){count('changed_or_missing');continue;}
   if(state.category!=='eligible'){count(state.category);continue;}

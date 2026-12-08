@@ -1,3 +1,4 @@
+import {RETENTION_DAYS} from './retention-policy.mjs';
 import { runtime } from "./cloud";
 
 export const SUPPORTED_GAME_VERSIONS = ["149.0", "150.0", "151.0", "152.0", "153.0", "154.0", "155.0", "156.0", "156.1", "157.0", "158.1", "159.0"] as const;
@@ -181,7 +182,7 @@ export function soakVerdict(complete: boolean, critical: number, warning: number
 }
 
 export async function buildSoakReport(hours = 24) {
-  const boundedHours = Math.max(1, Math.min(168, Math.round(hours)));
+  const boundedHours = Math.max(1, Math.min(RETENTION_DAYS * 24, Math.round(hours)));
   const now = Date.now();
   const start = now - boundedHours * 60 * 60_000;
   const db = runtime().DB;

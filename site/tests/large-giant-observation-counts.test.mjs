@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {Script} from 'node:vm';
 import ts from 'typescript';
+import * as retentionPolicy from '../lib/retention-policy.mjs';
 
 test('soak accepted rows and locations exclude small/normal/unknown and respect both receipt bounds',async()=>{
  const sql=new DatabaseSync(':memory:');
@@ -20,7 +21,9 @@ test('soak accepted rows and locations exclude small/normal/unknown and respect 
   return {results:[]};},async first(){return null;}};}};
  const exports={};class Clock extends Date{static now(){return now;}}
  new Script(ts.transpileModule(readFileSync(new URL('../lib/metrics.ts',import.meta.url),'utf8'),
-  {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText).runInNewContext({exports,Date:Clock,require:()=>({runtime:()=>({DB:db})})});
+  {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText).runInNewContext({
+   exports,Date:Clock,require:(path)=>path==='./retention-policy.mjs'?retentionPolicy:{runtime:()=>({DB:db})},
+  });
  const report=await exports.buildSoakReport(1),obs=report.agents[0].observations;
  assert.equal(obs.accepted_observation_rows,3);assert.equal(obs.accepted_locations,2);
  assert.equal(obs.observed_challenges,2);sql.close();

@@ -66,7 +66,7 @@ test('pause intervals stay protected while open or recently replayed; seconds an
  assert.equal(await archiveAndPrune(f.db,pause,now,250),1);
  assert.deepEqual(f.sql.prepare('SELECT key FROM agent_power_pauses ORDER BY key').all().map(r=>r.key),['open','replay']);
  const put=f.sql.prepare(`INSERT INTO copy_audit_events(at,bucket_minute,event_type,mushroom_id,mushroom_lat,mushroom_lng,mushroom_level,mushroom_type,source_hash) VALUES (?,?,'copy_info','poi',1,2,3,11,'hash')`);
- put.run((now-31*DAY)/1000,1);put.run((now-30*DAY)/1000,2);put.run(now/1000,3);
+ put.run((now-3*DAY-1000)/1000,1);put.run((now-3*DAY)/1000,2);put.run(now/1000,3);
  assert.equal(await archiveAndPrune(f.db,RULES.find(r=>r.table==='copy_audit_events'),now,250),1);
  assert.equal(f.count('copy_audit_events'),2);
 });
@@ -76,7 +76,7 @@ function job(f,id,status,finished) {
   VALUES (?,?,'{}','[]',1,?,?,?)`).run(id,status,finished,finished,finished);
 }
 
-test('selected large job round-trips Unicode and additive columns, with day-seven expiry',async()=>{
+test('selected large job round-trips Unicode and additive columns, with day-three expiry',async()=>{
  const f=fixture();
  const old=now-31*DAY;
  f.active();
@@ -95,8 +95,8 @@ test('selected large job round-trips Unicode and additive columns, with day-seve
  const stored=f.sql.prepare('SELECT row_json FROM retention_backups').all();
  assert.ok(stored.length>2);
  assert.ok(stored.every(row=>Buffer.byteLength(row.row_json)<500000));
- assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','1',now+7*DAY),false);
- assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','1',now+7*DAY-1),true);
+ assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','1',now+3*DAY),false);
+ assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','1',now+3*DAY-1),true);
  assert.deepEqual(f.sql.prepare('SELECT * FROM scan_jobs WHERE id=1').get(),original);
  assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','1',now),false);
 });
@@ -190,15 +190,36 @@ test('oversize rows remain live; batch deletion and expiring backups are bounded
  assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM retention_backups WHERE expires_at<?').get(now+8*DAY).n,0);
 });
 
-test('protected identities, receipt anchors, and existing history TTL ownership are never pruned by new rules',async()=>{
+test('old unreferenced identities expire, but live observations, locations, and upload receipts are preserved',async()=>{
  const f=fixture();f.active();
  f.sql.exec(`INSERT INTO mushroom_locations VALUES('poi',1,2,1,1);
   INSERT INTO mushroom_challenges VALUES('challenge','poi',1,'challenge_start',1,1);
+  INSERT INTO mushroom_locations VALUES('referenced-poi',1,2,1,1);
+  INSERT INTO mushroom_challenges VALUES('still-used','referenced-poi',1,'challenge_start',1,1);
   INSERT INTO agent_upload_receipts VALUES('primary','stream',0,1,'hash',1,1);`);
- await runHistoryRetention(f.db,now);
- for(const name of ['mushroom_locations','mushroom_challenges','agent_upload_receipts'])assert.equal(f.count(name),1);
+ f.sql.prepare(`INSERT INTO mushroom_observations
+  (key,challenge_key,agent_id,received_at,level,type,challenger_count,challenger_capacity,total_power,finish_ms)
+  VALUES('observation','still-used','primary',?,3,1,0,0,0,0)`).run(now-1000);
+ const report=await runHistoryRetention(f.db,now);
+ assert.equal(report.backupDays,3);
+ assert.equal(report.run.deleted,2);
+ assert.equal(f.sql.prepare('SELECT key FROM mushroom_challenges').get().key,'still-used');
+ assert.equal(f.sql.prepare('SELECT id FROM mushroom_locations').get().id,'referenced-poi');
+ assert.equal(f.count('agent_upload_receipts'),1);
  assert.ok(INVENTORY.filter(r=>r.managed==='existing').every(r=>!RULES.includes(r)));
  assert.ok(!RULES.some(r=>['scan_agents','agent_state','scan_rotation_settings'].includes(r.table)));
+});
+
+test('legacy seven-day archives now expire after their third day, including all segments',async()=>{
+ const f=fixture();f.active();
+ const insert=f.sql.prepare('INSERT INTO retention_backups VALUES(?,?,?,?,?,?)');
+ insert.run('scan_jobs','12','{}',now-3*DAY,now+4*DAY,'legacy');
+ insert.run('scan_jobs:chunks:v1','legacy:0','{}',now-3*DAY,now+4*DAY,'legacy');
+ insert.run('scan_jobs','13','{}',now-3*DAY+1,now+4*DAY+1,'recent');
+ assert.equal(await restoreRetentionBackup(f.db,'scan_jobs','12',now),false);
+ const report=await runHistoryRetention(f.db,now);
+ assert.equal(report.run.expiredBackupsDeleted,2);
+ assert.equal(f.count('retention_backups'),1);
 });
 
 test('a failed archive keeps live data, records a safe stage, and preserves the previous success time',async()=>{

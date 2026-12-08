@@ -65,7 +65,7 @@ test('admin preview and selected removal run against local D1 with verified reco
   const removed = await post();
   assert.equal(removed.status,200);
   const {expiresAt}=await removed.json();
-  assert.ok(expiresAt>=now+7*retention.DAY);
+  assert.ok(expiresAt>=now+3*retention.DAY);
   assert.deepEqual((await (await get()).json()).jobs,[]);
   assert.equal((await post()).status,409);
   assert.equal(await retention.restoreRetentionBackup(db,'scan_jobs',1),true);

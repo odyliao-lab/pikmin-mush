@@ -1,4 +1,5 @@
 import test from 'node:test';
+import * as retentionPolicy from '../lib/retention-policy.mjs';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -69,6 +70,7 @@ function fixture({legacy=false}={}) {
       }sql.exec('COMMIT');return [];}catch(e){sql.exec('ROLLBACK');throw e;}}};
   class Clock extends Date {static now(){return clock;}}
   const cloud=load('../lib/cloud.ts',{'cloudflare:workers':{env:{DB:db}},
+    './retention-policy.mjs':retentionPolicy,
     './observations.mjs':{observationStatements},'./mushroom-policy.mjs':{isUsefulMushroomLevel}}, {Date:Clock});
   const receipts=load('../lib/upload-receipts.ts',{'./cloud':cloud},{Date:Clock});
   const agent={id:'fixture',current_target_id:12}; let authorized=true;
