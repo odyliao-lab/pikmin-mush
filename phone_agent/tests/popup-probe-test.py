@@ -110,6 +110,10 @@ for prefix in ('p20', 'p21'):
     assert len(groups[prefix+'_text']) >= 160
     assert len(groups[prefix+'_button']) >= 96
 # Libra 157.0's ordinary speed notice needs both public text rows and the driver button.
+assert ('dashboard', '1440', '3120', '720', '2890', 'p45') in templates
+assert groups['p45_frame'] == groups['p32_frame']
+assert groups['p45_button'] == groups['p32_button']
+assert len(groups['p45_text']) == len(groups['p32_text']) == 128
 assert ('restricted', '1440', '3120', '720', '1730', 'p44') in templates
 assert tuple(len(groups['p44_'+part]) for part in ('frame', 'text', 'button')) == (48, 128, 80)
 assert sum(1331 <= y < 1396 for _, y, *_ in groups['p44_text']) == 64
@@ -245,6 +249,11 @@ for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
             for group in ('frame','text','button'):
                 paint(shifted_height, w, points[group], (other_h-h)//2)
             check(shifted_height, 'unknown')
+    if prefix == 'p45':
+        # The dashboard layout alone is insufficient when the compass is covered.
+        covered_compass = bytearray(data)
+        paint_rect(covered_compass, w, (690, 2855, 750, 2925), (0, 0, 0))
+        check(covered_compass, 'unknown')
     if prefix == 'p21':
         # The warning glyph edge differs between the original and current render.
         for edge in ((74, 69, 74), (49, 53, 49)):
