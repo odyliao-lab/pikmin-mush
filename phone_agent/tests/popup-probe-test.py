@@ -25,6 +25,13 @@ assert all(545 <= x <= 939 and 64 <= y <= 98 for x,y,*_ in groups['p27_text'])
 # Keep the two observed 156.1 phone glyph variants independently calibrated.
 # They must not be replaced with a generic confirmation-button template.
 assert ('restricted', '1080', '2400', '540', '1287', 'p20') in templates
+assert ('restricted', '1080', '2160', '540', '1147', 'p39') in templates
+assert len(groups['p39_frame']) == 48
+assert len(groups['p39_text']) == 144
+assert len(groups['p39_button']) == 80
+for top, bottom in ((856, 909), (931, 987)):
+    assert sum(top <= py < bottom and max(rgb) < 115
+               for _, py, *rgb in groups['p39_text']) >= 42
 assert ('danger', '1440', '3120', '720', '1730', 'p21') in templates
 assert ('danger', '1080', '2400', '540', '1288', 'p36') in templates
 assert ('speed', '1080', '2400', '540', '1276', 'p40') in templates
@@ -172,6 +179,18 @@ for kind, sw, sh, sx, sy, prefix in templates:
         changed_link = bytearray(data)
         paint_rect(changed_link, w, (394, 1373, 688, 1430), (255, 255, 255))
         check(changed_link, 'unknown')
+        other_layout = blank(w, 2400)
+        for group in ('frame', 'text', 'button'):
+            paint(other_layout, w, groups[prefix + '_' + group], 120)
+        check(other_layout, 'unknown')
+    if prefix == 'p39':
+        # The confirmation outline cannot substitute for either warning line
+        # or the text inside the button. The template is height-specific.
+        for rect in ((144, 856, 538, 909), (140, 931, 642, 987),
+                     (397, 1110, 683, 1185)):
+            changed_glyph = bytearray(data)
+            paint_rect(changed_glyph, w, rect, (255, 255, 255))
+            check(changed_glyph, 'unknown')
         other_layout = blank(w, 2400)
         for group in ('frame', 'text', 'button'):
             paint(other_layout, w, groups[prefix + '_' + group], 120)
