@@ -234,7 +234,7 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
   const p=predicate(rule,now), key=identifier(rule.key), table=identifier(rule.table);
   const window=context.window?catalogRange(key,context.window):null;
   const ordering=window?key:`${identifier(rule.time)},${key}`;
-  const orderedIndex=window?undefined:{scan_targets:'scan_targets_retention_idx',scan_jobs:'scan_jobs_finished_idx',
+  const orderedIndex=window?undefined:{scan_logs:'scan_logs_retention_idx',scan_targets:'scan_targets_retention_idx',scan_jobs:'scan_jobs_finished_idx',
     mushroom_challenges:'mushroom_challenges_discovery_idx'}[rule.table];
   const orderedSource=orderedIndex?`${table} INDEXED BY ${orderedIndex}`:table;
   const guard=context.owner?` AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`:'';

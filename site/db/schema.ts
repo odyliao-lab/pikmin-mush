@@ -246,6 +246,7 @@ export const scanLogs = sqliteTable("scan_logs", {
   message: text("message").notNull(),
 }, (table) => [
   index("scan_logs_job_at_idx").on(table.jobId, table.at),
+  index("scan_logs_retention_idx").on(table.at, table.id),
 ]);
 
 export const scanTargets = sqliteTable("scan_targets", {
