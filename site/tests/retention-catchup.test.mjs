@@ -66,6 +66,29 @@ test('byte cap leaves large eligible rows live for the next atomic batch',async(
  const bytes=f.sql.prepare('SELECT SUM(length(CAST(row_json AS BLOB))) n FROM retention_backups').get().n;assert.ok(bytes<=ARCHIVE_BATCH_BYTES);
 });
 
+test('log retention reads in age order without sorting the whole closed-job backlog',async()=>{
+ const f=fixture(),old=now-10*DAY;
+ f.sql.exec(`INSERT INTO scan_jobs(id,status,config_json,plan_json,total_points,created_at,updated_at,finished_at)
+ VALUES(1,'completed','{}','[]',1,1,1,1),(2,'completed','{}','[]',1,1,1,1),(3,'running','{}','[]',1,1,1,0)`);
+ const put=f.sql.prepare("INSERT INTO scan_logs(job_id,at,level,message) VALUES(?,?,'info','fixture')");
+ f.sql.exec('BEGIN');
+ for(let i=0;i<6000;i++)put.run(i%2+1,old+i);
+ put.run(3,old);put.run(1,now);f.sql.exec('COMMIT');
+ const expected=f.sql.prepare('SELECT id FROM scan_logs WHERE job_id IN (1,2) AND at<? ORDER BY at,id LIMIT 250').all(now-3*DAY).map(r=>String(r.id));
+ const batch=f.db.batch.bind(f.db);let checked=false;
+ f.db.batch=async statements=>{
+  const plan=f.sql.prepare('EXPLAIN QUERY PLAN '+statements[0].q).all(...statements[0].args).map(r=>r.detail);
+  assert.ok(plan.some(s=>s.includes('USING INDEX scan_logs_retention_idx')),plan.join('\n'));
+  assert.ok(!plan.some(s=>s.includes('TEMP B-TREE FOR ORDER BY')),plan.join('\n'));
+  checked=true;return batch(statements);
+ };
+ assert.equal(await archiveAndPrune(f.db,RULES.find(r=>r.table==='scan_logs'),now,250),250);
+ assert.equal(checked,true);
+ assert.deepEqual(f.sql.prepare("SELECT row_key FROM retention_backups WHERE table_name='scan_logs' ORDER BY CAST(row_key AS INTEGER)").all().map(r=>r.row_key),expected);
+ assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM scan_logs WHERE job_id=3 OR at>=?').get(now-3*DAY).n,2);
+ assert.equal(f.count('scan_logs'),5752);
+});
+
 test('legacy in-flight lease is respected; expired or superseded owners cannot archive or delete',async()=>{
  const f=fixture();f.active();events(f,2);
  f.sql.prepare("INSERT INTO maintenance_state(name,last_run_at) VALUES('history-retention-v1-run',?)").run(now-1);

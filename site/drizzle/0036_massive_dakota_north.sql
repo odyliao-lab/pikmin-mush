@@ -1,0 +1,1 @@
+CREATE INDEX `scan_logs_retention_idx` ON `scan_logs` (`at`,`id`);
