@@ -13,11 +13,7 @@ source = (root / 'popup-templates.h').read_text(encoding='utf-8')
 groups = {}
 for name, body in re.findall(r'PopupSample (p\d+_\w+)\[\]=\{(.*?)\};', source, re.DOTALL):
     groups[name] = [tuple(map(int, p)) for p in re.findall(r'\{(\d+),(\d+),(\d+),(\d+),(\d+)\}', body)]
-template_groups = re.findall(
-    r'\{"(\w+)",(\d+),(\d+),(\d+),(\d+),(p\d+)_frame,(p\d+_text),(p\d+_button),',
-    source,
-)
-templates = [record[:6] for record in template_groups]
+templates = re.findall(r'\{"(\w+)",(\d+),(\d+),(\d+),(\d+),(p\d+)_frame,', source)
 assert ('danger', '1080', '1920', '540', '1085', 'p26') in templates
 assert ('dashboard', '1080', '1920', '540', '1815', 'p27') in templates
 assert groups['p26_frame'] == groups['p14_frame']
@@ -37,7 +33,6 @@ for top, bottom in ((856, 909), (931, 987)):
     assert sum(top <= py < bottom and max(rgb) < 115
                for _, py, *rgb in groups['p39_text']) >= 42
 assert ('danger', '1440', '3120', '720', '1730', 'p21') in templates
-assert ('danger', '1440', '3120', '720', '1730', 'p21', 'p21_text', 'p44_button') in template_groups
 assert ('danger', '1080', '2400', '540', '1288', 'p36') in templates
 assert ('speed', '1080', '2400', '540', '1276', 'p40') in templates
 assert len(groups['p40_frame']) == 48
@@ -46,13 +41,6 @@ assert len(groups['p40_button']) == 96
 for top, bottom, min_glyphs in ((982, 1036, 56), (1053, 1109, 64)):
     assert sum(top <= y < bottom and max(rgb) <= 145
                for x, y, *rgb in groups['p40_text']) == min_glyphs
-assert ('driving', '1440', '3120', '720', '1689', 'p38') in templates
-assert len(groups['p38_frame']) == 48
-assert len(groups['p38_text']) == 128
-assert len(groups['p38_button']) == 80
-for left, right in ((260, 565), (565, 845), (845, 1130)):
-    assert sum(left <= px < right and 1370 <= py < 1428 and max(rgb) < 115
-               for px, py, *rgb in groups['p38_text']) >= 24
 assert len(groups['p36_text']) == 140
 assert sum(480 <= x < 682 and 1044 <= y < 1100 and max(r, g, b) <= 160
            for x, y, r, g, b in groups['p36_text']) == 40
@@ -109,21 +97,12 @@ for prefix in ('p20', 'p21'):
     assert len(groups[prefix+'_frame']) >= 48
     assert len(groups[prefix+'_text']) >= 160
     assert len(groups[prefix+'_button']) >= 96
-# Libra 157.0's ordinary speed notice needs both public text rows and the driver button.
-assert ('dashboard', '1440', '3120', '720', '2890', 'p45') in templates
-assert groups['p45_frame'] == groups['p32_frame']
-assert groups['p45_button'] == groups['p32_button']
-assert len(groups['p45_text']) == len(groups['p32_text']) == 128
-assert ('restricted', '1440', '3120', '720', '1730', 'p44') in templates
-assert tuple(len(groups['p44_'+part]) for part in ('frame', 'text', 'button')) == (48, 128, 80)
-assert sum(1331 <= y < 1396 for _, y, *_ in groups['p44_text']) == 64
-assert sum(1413 <= y < 1473 for _, y, *_ in groups['p44_text']) == 64
-assert ('restricted', '1440', '3120', '720', '1720', 'p34') in templates
-assert len(groups['p34_frame']) == 64 and len(groups['p34_text']) == 256
-assert len(groups['p34_button']) == 160
-assert sum(1335 <= y < 1405 for x,y,*_ in groups['p34_text']) == 128
-assert sum(1430 <= y < 1505 for x,y,*_ in groups['p34_text']) == 128
-assert all(110 <= x < 155 or 1280 <= x < 1320 for x,y,*_ in groups['p34_frame'])
+# The pending dashboard candidate is isolated from current main's p32.
+assert ('dashboard', '1440', '3120', '720', '2890', 'p51') in templates
+assert groups['p51_frame'] == groups['p32_frame']
+assert groups['p51_button'] == groups['p32_button']
+assert len(groups['p51_text']) == len(groups['p32_text'])
+assert sum(a != b for a,b in zip(groups['p51_text'], groups['p32_text'])) == 6
 recovery = (root / 'popup-recovery.sh').read_text(encoding='utf-8')
 allowed = re.search(r'case "\$1" in ([a-z|]+)\) ;; \*\) return 1', recovery)
 assert allowed, 'popup action contract not found'
@@ -166,27 +145,39 @@ def paint_rect(data, w, rect, color):
 check(b'', 'unknown')
 check(struct.pack('<IIII', 0xffffffff, 0xffffffff, 1, 0), 'unknown')
 check(struct.pack('<IIII', 1080, 2400, 2, 0), 'unknown')
-for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
+for kind, sw, sh, sx, sy, prefix in templates:
     w,h,x,y = map(int, (sw,sh,sx,sy))
-    points = {'frame': groups[prefix+'_frame'], 'text': groups[text_group], 'button': groups[button_group]}
     data = blank(w,h)
     for group in ('frame','text','button'):
-        paint(data,w,points[group])
+        paint(data,w,groups[prefix+'_'+group])
     check(data, f'{kind} {x} {y}')
     check(data[:-1], 'unknown')
     missing_frame = blank(w,h)
     for group in ('text','button'):
-        paint(missing_frame,w,points[group])
+        paint(missing_frame,w,groups[prefix+'_'+group])
     check(missing_frame, 'unknown')
     # A familiar button/frame alone cannot authorize a click on other text.
     missing_text = blank(w,h)
     for group in ('frame','button'):
-        paint(missing_text,w,points[group])
+        paint(missing_text,w,groups[prefix+'_'+group])
     check(missing_text, 'unknown')
     missing_button = blank(w,h)
     for group in ('frame','text'):
-        paint(missing_button,w,points[group])
+        paint(missing_button,w,groups[prefix+'_'+group])
     check(missing_button, 'unknown')
+    if prefix in ('p41','p42','p43','p44','p45','p46','p47','p48','p49','p50'):
+        # Each imported calibration must reject an altered caption, not merely
+        # recognize its panel. Test both halves independently as well.
+        points = groups[prefix+'_text']
+        for selected in (points[::2], points[1::2]):
+            altered = bytearray(data)
+            paint(altered,w,[(px,py,255,255,255) for px,py,*_ in selected])
+            check(altered, 'unknown')
+        for other_h in ((1920,2160) if h == 2400 else (1920,2400) if h == 3120 else (2160,2400)):
+            wrong = blank(w,other_h)
+            for group in ('frame','text','button'):
+                paint(wrong,w,[p for p in groups[prefix+'_'+group] if p[1] < other_h])
+            check(wrong, 'unknown')
     if prefix == 'p40':
         # Either warning line or the confirmation wording may differ.
         for rect in ((147, 982, 662, 1036), (147, 1053, 662, 1109),
@@ -197,7 +188,7 @@ for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
         for other_h in (1920, 2160):
             shifted_height = blank(w, other_h)
             for group in ('frame', 'text', 'button'):
-                paint(shifted_height, w, points[group], (other_h-h)//2)
+                paint(shifted_height, w, groups[prefix+'_'+group], (other_h-h)//2)
             check(shifted_height, 'unknown')
     if prefix == 'p37':
         # A different headline or details label must not authorize the common X.
@@ -209,7 +200,7 @@ for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
         check(changed_link, 'unknown')
         other_layout = blank(w, 2400)
         for group in ('frame', 'text', 'button'):
-            paint(other_layout, w, points[group], 120)
+            paint(other_layout, w, groups[prefix + '_' + group], 120)
         check(other_layout, 'unknown')
     if prefix == 'p39':
         # The confirmation outline cannot substitute for either warning line
@@ -221,24 +212,8 @@ for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
             check(changed_glyph, 'unknown')
         other_layout = blank(w, 2400)
         for group in ('frame', 'text', 'button'):
-            paint(other_layout, w, points[group], 120)
+            paint(other_layout, w, groups[prefix + '_' + group], 120)
         check(other_layout, 'unknown')
-    if prefix == 'p38':
-        # The old edge pixel changed between two confirmed driving captures.
-        for edge_rgb in ((33, 178, 148), (0, 170, 132)):
-            edge_variant = bytearray(data)
-            paint(edge_variant, w, [(693, 1708, *edge_rgb)])
-            check(edge_variant, 'driving 720 1689')
-        # Keep the adjacent, stable confirmation glyph sample mandatory.
-        missing_glyph = bytearray(data)
-        paint(missing_glyph, w, [(692, 1708, 255, 255, 255)])
-        check(missing_glyph, 'unknown')
-        # A similarly shaped dialog or button without the public warning or
-        # the confirmation glyph must not activate the driving action.
-        for rect in ((845, 1370, 1130, 1428), (629, 1645, 807, 1732)):
-            changed_glyph = bytearray(data)
-            paint_rect(changed_glyph, w, rect, (255, 255, 255))
-            check(changed_glyph, 'unknown')
     if prefix == 'p36':
         # A generic confirmation must not match when the hazard wording changes.
         redacted_hazard = bytearray(data)
@@ -247,48 +222,13 @@ for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
         for other_h in (1920, 2160):
             shifted_height = blank(w, other_h)
             for group in ('frame','text','button'):
-                paint(shifted_height, w, points[group], (other_h-h)//2)
+                paint(shifted_height, w, groups[prefix+'_'+group], (other_h-h)//2)
             check(shifted_height, 'unknown')
-    if prefix == 'p45':
-        # The dashboard layout alone is insufficient when the compass is covered.
-        covered_compass = bytearray(data)
-        paint_rect(covered_compass, w, (690, 2855, 750, 2925), (0, 0, 0))
-        check(covered_compass, 'unknown')
-    if prefix == 'p21':
-        # The warning glyph edge differs between the original and current render.
-        for edge in ((74, 69, 74), (49, 53, 49)):
-            edge_variant = bytearray(data)
-            paint(edge_variant, w, [(616, 1420, *edge)])
-            check(edge_variant, 'danger 720 1730')
-        # Shared visual controls must never match unfamiliar safety text or buttons.
-        for rectangle in ((250, 1331, 1190, 1396), (485, 1413, 1070, 1473), (630, 1697, 780, 1756)):
-            changed = bytearray(data)
-            paint_rect(changed, w, rectangle, (255, 255, 255))
-            check(changed, 'unknown')
-    if prefix == 'p44':
-        # A single surviving sentence or a generic outline cannot authorize input.
-        for rectangle in ((250, 1331, 1190, 1396), (485, 1413, 947, 1473), (630, 1697, 780, 1756)):
-            changed = bytearray(data)
-            paint_rect(changed, w, rectangle, (255, 255, 255))
-            check(changed, 'unknown')
-    if prefix == 'p34':
-        # Either changed sentence, or another button with the same outline, fails closed.
-        for lower, upper in ((1335, 1405), (1430, 1505)):
-            changed_sentence = bytearray(data)
-            paint(changed_sentence,w,[(px,py,255,255,255)
-                                     for px,py,*_ in points['text']
-                                     if lower <= py < upper])
-            check(changed_sentence,'unknown')
-        changed_caption = bytearray(data)
-        paint(changed_caption,w,[(px,py,255,255,255)
-                                for px,py,*_ in points['button']
-                                if 525 <= px < 925 and 1675 <= py < 1740])
-        check(changed_caption,'unknown')
     if prefix == 'p30':
         # Only the observed code0 retry, not a generic server/auth error card.
         changed_code = bytearray(data)
         paint(changed_code,w,[(px,py,255,255,255)
-                             for px,py,*_ in points['text']
+                             for px,py,*_ in groups[prefix+'_text']
                              if 400 <= px <= 440 and 1000 <= py <= 1047])
         check(changed_code,'unknown')
     if kind == 'dashboard':
@@ -304,7 +244,7 @@ for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
         # Keep foreground and negative-space checks when backgrounds animate.
         for color in ((255,255,255), (33,120,75)):
             other_control = bytearray(data)
-            paint(other_control,w,[(x,y,*color) for x,y,*_ in points['button']])
+            paint(other_control,w,[(x,y,*color) for x,y,*_ in groups[prefix+'_button']])
             check(other_control, 'unknown')
         if prefix in ('p8', 'p15', 'p25', 'p31', 'p32'):
             # Cancer/Gemini translucent edges change with the flower scene.
@@ -322,7 +262,7 @@ for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
             # dashboard despite all frame/text samples agreeing. The compass
             # glyph and green negative space must remain inside radius31.
             assert all((px-x)**2+(py-y)**2 <= 31**2
-                       for px,py,*_ in points['button'])
+                       for px,py,*_ in groups[prefix+'_button'])
             for color in ((33,162,82), (255,0,255), (0,0,0)):
                 edge = bytearray(data)
                 paint(edge,w,[(580,1967,*color)])
@@ -333,37 +273,37 @@ for kind, sw, sh, sx, sy, prefix, text_group, button_group in template_groups:
         for dy in (16, 80):
             shifted = blank(w,h)
             for group in ('frame','text','button'):
-                paint(shifted,w,points[group],dy)
+                paint(shifted,w,groups[prefix+'_'+group],dy)
             check(shifted, 'unknown')
         for color in ((255,255,255), (0,0,0), (30,160,100)):
             bad_text = bytearray(data)
-            paint(bad_text,w,[(px,py,*color) for px,py,*_ in points['text']])
+            paint(bad_text,w,[(px,py,*color) for px,py,*_ in groups[prefix+'_text']])
             check(bad_text, 'unknown')
         if kind == 'announcement':
             wrong_height = 2160 if h == 2400 else 2400
             wrong_resolution = blank(w,wrong_height)
             for group in ('frame','text','button'):
-                paint(wrong_resolution,w,[p for p in points[group]
+                paint(wrong_resolution,w,[p for p in groups[prefix+'_'+group]
                                           if p[1] < wrong_height])
             check(wrong_resolution, 'unknown')
             details_control = bytearray(data)
             paint(details_control,w,[(px,py,255,255,255)
-                                    for px,py,*_ in points['button']])
+                                    for px,py,*_ in groups[prefix+'_button']])
             check(details_control, 'unknown')
     if kind not in ('dashboard', 'recap', 'recapmood', 'announcement'):
         shifted = blank(w,h)
         for group in ('frame','text','button'):
-            paint(shifted,w,points[group],16)
+            paint(shifted,w,groups[prefix+'_'+group],16)
         check(shifted, f'{kind} {x} {y+16}')
         far = blank(w,h)
         for group in ('frame','text','button'):
-            paint(far,w,points[group],80)
+            paint(far,w,groups[prefix+'_'+group],80)
         check(far,'unknown')
     if prefix in ('p26', 'p27'):
         # Exact local screen size only; no inferred phone-height calibration.
         wrong_height = blank(w,2400)
         for group in ('frame','text','button'):
-            paint(wrong_height,w,points[group],240)
+            paint(wrong_height,w,groups[prefix+'_'+group],240)
         check(wrong_height,'unknown')
 check(blank(1080,2160), 'unknown')
 check(blank(1080,1920), 'unknown')

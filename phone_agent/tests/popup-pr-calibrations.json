@@ -1,0 +1,122 @@
+{
+  "p41": {
+    "pr": 234,
+    "kind": "speed",
+    "width": 1080,
+    "height": 2400,
+    "samples": [
+      48,
+      88,
+      72
+    ],
+    "sha256": "3342499c9213929b48692f063a4170bfb6f0e08639bbb017501a047c59d304c2"
+  },
+  "p42": {
+    "pr": 234,
+    "kind": "network",
+    "width": 1080,
+    "height": 1920,
+    "samples": [
+      48,
+      176,
+      72
+    ],
+    "sha256": "2e541d4137760c57e801ad677e3b266282c334aa05ca65199fe8c524959c783a"
+  },
+  "p43": {
+    "pr": 244,
+    "kind": "announcement",
+    "width": 1080,
+    "height": 1920,
+    "samples": [
+      64,
+      216,
+      88
+    ],
+    "sha256": "b235629b78f6e97420f78208c2c143af6fa3fd932cc5b0c21547d9a713425d8a"
+  },
+  "p44": {
+    "pr": 244,
+    "kind": "announcement",
+    "width": 1080,
+    "height": 1920,
+    "samples": [
+      64,
+      216,
+      88
+    ],
+    "sha256": "5515694243c038abd653360e1e764ae0cd7580c915a76e88f5c6f750e3ebe3c7"
+  },
+  "p45": {
+    "pr": 245,
+    "kind": "announcement",
+    "width": 1080,
+    "height": 1920,
+    "samples": [
+      94,
+      106,
+      159
+    ],
+    "sha256": "10fbaf3915c56a0ec73b5226d18625cfccef6bdcfb6691882e55f068aad650bb"
+  },
+  "p46": {
+    "pr": 264,
+    "kind": "danger",
+    "width": 1440,
+    "height": 3120,
+    "samples": [
+      64,
+      192,
+      80
+    ],
+    "sha256": "76c784be5bdb7c96314ce960bbc29cf6dc5eee745dda4a7a4bbbaf709e562891"
+  },
+  "p47": {
+    "pr": 264,
+    "kind": "driving",
+    "width": 1440,
+    "height": 3120,
+    "samples": [
+      48,
+      128,
+      80
+    ],
+    "sha256": "cd6580bf50cd3dba6a3123f1deb57ca9132d7319aad313777dd022b92782ed54"
+  },
+  "p48": {
+    "pr": 264,
+    "kind": "restricted",
+    "width": 1440,
+    "height": 3120,
+    "samples": [
+      64,
+      256,
+      160
+    ],
+    "sha256": "58afbe39bd651b78b595fb5f843fc1292c021bedb5bcdf2e83000a34435e1bc8"
+  },
+  "p49": {
+    "pr": 264,
+    "kind": "restricted",
+    "width": 1440,
+    "height": 3120,
+    "samples": [
+      48,
+      128,
+      80
+    ],
+    "sha256": "8fa14efb58fda5db68c5c740d3a6ae343d2f49836af13b5b6f1b118e159668a2"
+  },
+  "p50": {
+    "pr": 264,
+    "kind": "danger",
+    "width": 1440,
+    "height": 3120,
+    "samples": [
+      64,
+      192,
+      128
+    ],
+    "sha256": "0df80ae8cfd2a7d0755a68127d4f0c85ff58304b60895f837f1fbb276c773c9e"
+  }
+}

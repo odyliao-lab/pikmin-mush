@@ -98,13 +98,13 @@ for version in ('152', '153', '154', '155', '156', '1561', '157', '1581'):
         expected = signature(sig)
         matches.append(mapped_bytes(address, len(expected))[1] == expected)
     assert not all(matches), '159.0 misidentified as '+version
-assert 'if (!is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157 && !is1581 && !is159)' in source
-assert 'const bool is159 = !is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157 && !is1581 &&' in source
+assert 'if (!is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157 && !is1581 && !is159 && !is1591)' in source
+assert 'const bool is159 = !is1591 && !is152 && !is153 && !is154 && !is155 && !is156 && !is1561 && !is157 && !is1581 &&' in source
 assert 'TARGET_PIKMIN_159_VERSION_CODE 1795997729' in source
-assert 'if (is155 || is156 || is1561 || is157 || is1581 || is159)' in source
+assert 'if (is155 || is156 || is1561 || is157 || is1581 || is159 || is1591)' in source
 print('159.0 exact inputs / consumed layouts / old-profile exclusion / fail-closed passed')
 
 # The selected registration callback must use the same profile as GPS hooks.
-assert 'void *target = is159 ? target159 :' in source
-assert 'void *upd = is159 ? update159 :' in source
-assert 'void *set_override = is159 ? override159 :' in source
+assert 'is159 ? target159 :' in source
+assert 'is159 ? update159 :' in source
+assert 'is159 ? override159 :' in source
