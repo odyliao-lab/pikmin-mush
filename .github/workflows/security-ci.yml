@@ -79,3 +79,4 @@ jobs:
           python3 phone_agent/tests/popup-1581-notice-test.py /tmp/popup-1581-notice
           bash phone_agent/tests/scoped-popup-fallback-test.sh
           python3 phone_agent/tests/popup-package-test.py
+          python3 phone_agent/tests/popup-pr-calibrations-test.py

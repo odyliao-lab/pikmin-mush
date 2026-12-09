@@ -159,6 +159,19 @@ for kind, sw, sh, sx, sy, prefix in templates:
     for group in ('frame','text'):
         paint(missing_button,w,groups[prefix+'_'+group])
     check(missing_button, 'unknown')
+    if prefix in ('p41','p42','p43','p44','p45','p46','p47','p48','p49','p50'):
+        # Each imported calibration must reject an altered caption, not merely
+        # recognize its panel. Test both halves independently as well.
+        points = groups[prefix+'_text']
+        for selected in (points[::2], points[1::2]):
+            altered = bytearray(data)
+            paint(altered,w,[(px,py,255,255,255) for px,py,*_ in selected])
+            check(altered, 'unknown')
+        for other_h in ((1920,2160) if h == 2400 else (1920,2400) if h == 3120 else (2160,2400)):
+            wrong = blank(w,other_h)
+            for group in ('frame','text','button'):
+                paint(wrong,w,[p for p in groups[prefix+'_'+group] if p[1] < other_h])
+            check(wrong, 'unknown')
     if prefix == 'p40':
         # Either warning line or the confirmation wording may differ.
         for rect in ((147, 982, 662, 1036), (147, 1053, 662, 1109),
