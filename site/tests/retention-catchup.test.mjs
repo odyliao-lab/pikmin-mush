@@ -66,6 +66,29 @@ test('byte cap leaves large eligible rows live for the next atomic batch',async(
  const bytes=f.sql.prepare('SELECT SUM(length(CAST(row_json AS BLOB))) n FROM retention_backups').get().n;assert.ok(bytes<=ARCHIVE_BATCH_BYTES);
 });
 
+test('log retention reads in age order without sorting the whole closed-job backlog',async()=>{
+ const f=fixture(),old=now-10*DAY;
+ f.sql.exec(`INSERT INTO scan_jobs(id,status,config_json,plan_json,total_points,created_at,updated_at,finished_at)
+ VALUES(1,'completed','{}','[]',1,1,1,1),(2,'completed','{}','[]',1,1,1,1),(3,'running','{}','[]',1,1,1,0)`);
+ const put=f.sql.prepare("INSERT INTO scan_logs(job_id,at,level,message) VALUES(?,?,'info','fixture')");
+ f.sql.exec('BEGIN');
+ for(let i=0;i<6000;i++)put.run(i%2+1,old+i);
+ put.run(3,old);put.run(1,now);f.sql.exec('COMMIT');
+ const expected=f.sql.prepare('SELECT id FROM scan_logs WHERE job_id IN (1,2) AND at<? ORDER BY at,id LIMIT 250').all(now-3*DAY).map(r=>String(r.id));
+ const batch=f.db.batch.bind(f.db);let checked=false;
+ f.db.batch=async statements=>{
+  const plan=f.sql.prepare('EXPLAIN QUERY PLAN '+statements[0].q).all(...statements[0].args).map(r=>r.detail);
+  assert.ok(plan.some(s=>s.includes('USING INDEX scan_logs_retention_idx')),plan.join('\n'));
+  assert.ok(!plan.some(s=>s.includes('TEMP B-TREE FOR ORDER BY')),plan.join('\n'));
+  checked=true;return batch(statements);
+ };
+ assert.equal(await archiveAndPrune(f.db,RULES.find(r=>r.table==='scan_logs'),now,250),250);
+ assert.equal(checked,true);
+ assert.deepEqual(f.sql.prepare("SELECT row_key FROM retention_backups WHERE table_name='scan_logs' ORDER BY CAST(row_key AS INTEGER)").all().map(r=>r.row_key),expected);
+ assert.equal(f.sql.prepare('SELECT COUNT(*) n FROM scan_logs WHERE job_id=3 OR at>=?').get(now-3*DAY).n,2);
+ assert.equal(f.count('scan_logs'),5752);
+});
+
 test('legacy in-flight lease is respected; expired or superseded owners cannot archive or delete',async()=>{
  const f=fixture();f.active();events(f,2);
  f.sql.prepare("INSERT INTO maintenance_state(name,last_run_at) VALUES('history-retention-v1-run',?)").run(now-1);
@@ -162,7 +185,55 @@ test('expired recovery copies count as backlog; catch-up GC is bounded and prese
  f.sql.exec('BEGIN');for(let i=0;i<10005;i++)q.run(String(i),now-8*DAY,now-1,'old');q.run('keep',now,now+DAY,'keep');f.sql.exec('COMMIT');
  f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',10005,?)").run(now-1);
  const report=await runHistoryRetention(f.db,now);
- assert.equal(report.run.profile,'catch_up');assert.equal(report.run.expiredBackupsDeleted,500);
- assert.equal(report.pendingTotal,9505);assert.equal(f.count('retention_backups'),9506);
- assert.equal(report.tables.find(t=>t.table==='retention_backups').deleted_last_run,500);
+ assert.equal(report.run.profile,'catch_up');assert.equal(report.run.expiredBackupsDeleted,CATCH_UP_ROWS);
+ assert.equal(report.pendingTotal,10005-CATCH_UP_ROWS);assert.equal(f.count('retention_backups'),10006-CATCH_UP_ROWS);
+ assert.equal(report.tables.find(t=>t.table==='retention_backups').deleted_last_run,CATCH_UP_ROWS);
+});
+
+test('recovery collection keeps each delete at 500 and stops issuing batches at the deadline',async()=>{
+ const f=fixture();f.active();let elapsed=0,deletes=0;
+ const put=f.sql.prepare("INSERT INTO retention_backups VALUES('scan_agent_events',?,'{}',?,?,?)");
+ f.sql.exec('BEGIN');for(let i=0;i<2500;i++)put.run(String(i),now-8*DAY,now-1,'old');
+ put.run('keep',now,now+DAY,'keep');f.sql.exec('COMMIT');
+ f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',2500,?)").run(now-1);
+ const prepare=f.db.prepare.bind(f.db);
+ f.db.prepare=q=>{
+  const statement=prepare(q);
+  if(q.startsWith('DELETE FROM retention_backups')){
+   const run=statement.run;
+   statement.run=async function(){
+    assert.ok(this.args[1]<=500&&this.args[3]<=500&&this.args[4]<=500);
+    deletes++;const result=await run.call(this);elapsed+=4000;return result;
+   };
+  }
+  return statement;
+ };
+ const report=await runHistoryRetention(f.db,now,{catchUp:true,clock:()=>now+elapsed});
+ assert.equal(deletes,2);assert.equal(report.run.expiredBackupsDeleted,1000);
+ assert.equal(report.pendingTotal,1500,'modified backup inventory is refreshed even after the time budget');
+ assert.equal(f.count('retention_backups'),1501);
+ assert.equal(report.tables.find(t=>t.table==='retention_backups').deleted_last_run,1000);
+});
+
+test('large recovery backlog is a bounded lower-bound inventory, never a false zero',async()=>{
+ const f=fixture();f.active();const put=f.sql.prepare("INSERT INTO retention_backups VALUES('scan_agent_events',?,'{}',?,?,?)");
+ f.sql.exec('BEGIN');for(let i=0;i<20005;i++)put.run(String(i),now-8*DAY,now-1,'old');f.sql.exec('COMMIT');
+ f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',20005,?)").run(now-1);
+ const report=await runHistoryRetention(f.db,now,{catchUp:true});
+ const table=report.tables.find(t=>t.table==='retention_backups');
+ assert.equal(report.run.expiredBackupsDeleted,CATCH_UP_ROWS);
+ assert.equal(table.eligible_count,10001);assert.equal(table.pendingCountLimit,10001);
+ assert.equal(report.pendingTotal,10001);assert.equal(f.count('retention_backups'),20005-CATCH_UP_ROWS);
+});
+
+test('expired copies and new archives share the original total row budget',async()=>{
+ const f=fixture();f.active();events(f,12000);seedPending(f,12000);
+ const put=f.sql.prepare("INSERT INTO retention_backups VALUES('scan_agent_events',?,'{}',?,?,?)");
+ f.sql.exec('BEGIN');for(let i=0;i<500;i++)put.run('expired-'+i,now-8*DAY,now-1,'old');f.sql.exec('COMMIT');
+ const report=await runHistoryRetention(f.db,now,{catchUp:true});
+ assert.equal(report.run.expiredBackupsDeleted,500);
+ assert.equal(report.run.deleted,CATCH_UP_ROWS-500);
+ assert.equal(report.run.deleted+report.run.expiredBackupsDeleted,CATCH_UP_ROWS);
+ assert.equal(f.count('scan_agent_events'),12000-report.run.deleted);
+ assert.equal(f.count('retention_backups'),report.run.deleted);
 });

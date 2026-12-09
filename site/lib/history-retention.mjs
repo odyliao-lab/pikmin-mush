@@ -68,7 +68,7 @@ export const INVENTORY = [
   {table:'scan_target_history',time:'archived_at',days:RETENTION_DAYS,managed:'existing'},
   ...RULES.map(r=>({...r,managed:'extended'})),
   {table:'agent_upload_receipts',days:null,managed:'protected'},
-  {table:'retention_backups',time:'archived_at',days:RETENTION_DAYS,managed:'backup',
+  {table:'retention_backups',time:'archived_at',days:RETENTION_DAYS,managed:'backup',boundedCount:true,
     where:'(archived_at<=? OR expires_at<=?)'},
 ];
 const identifier = name => `"${name.replaceAll('"','""')}"`;
@@ -234,7 +234,7 @@ export async function archiveAndPrune(db, rule, now, limit, context={}) {
   const p=predicate(rule,now), key=identifier(rule.key), table=identifier(rule.table);
   const window=context.window?catalogRange(key,context.window):null;
   const ordering=window?key:`${identifier(rule.time)},${key}`;
-  const orderedIndex=window?undefined:{scan_targets:'scan_targets_retention_idx',scan_jobs:'scan_jobs_finished_idx',
+  const orderedIndex=window?undefined:{scan_logs:'scan_logs_retention_idx',scan_targets:'scan_targets_retention_idx',scan_jobs:'scan_jobs_finished_idx',
     mushroom_challenges:'mushroom_challenges_discovery_idx'}[rule.table];
   const orderedSource=orderedIndex?`${table} INDEXED BY ${orderedIndex}`:table;
   const guard=context.owner?` AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`:'';
@@ -329,6 +329,10 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
     const inBudget=()=>clock()-began<maxMs;
     const depleted=new Set(),columns=new Map(),deleted=new Map(),tableErrors=new Map(),catalogPages=new Map();
     runStage='backup_expiry';
+    // Give expired copies priority within the existing total row/time budget.
+    // Individual deletes stay small; collection cannot add work above that cap.
+    while(backupDeleted<maxRows&&inBudget()) {
+    const gcRows=Math.min(500,maxRows-backupDeleted);
     const expiry=await db.prepare(`DELETE FROM retention_backups WHERE (table_name,row_key) IN
       (SELECT table_name,row_key FROM (
         SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_archived_idx
@@ -338,8 +342,11 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
           WHERE expires_at<=? ORDER BY expires_at LIMIT ?)
       ) LIMIT ?)
       AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`)
-      .bind(now-BACKUP_MS,500,now,500,500,owner,clock()).run();
-    backupDeleted=Number(expiry.meta.changes||0);
+      .bind(now-BACKUP_MS,gcRows,now,gcRows,gcRows,owner,clock()).run();
+    const collected=Number(expiry.meta.changes||0);
+    backupDeleted+=collected;
+    if(collected<gcRows)break;
+    }
     const offset=Math.floor(now/900000)%RULES.length;
     const ordered=[...RULES.slice(offset),...RULES.slice(0,offset)];
     // Every table gets a turn before another round: large events cannot starve
@@ -347,7 +354,7 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
     if(!dryRun)do {
       let progress=0;
       for(const rule of ordered) {
-        if(!inBudget()||totalDeleted>=maxRows)break;
+        if(!inBudget()||totalDeleted+backupDeleted>=maxRows)break;
         if(depleted.has(rule.table))continue;
         if(!await owned())throw Error('retention lease lost');
         try {
@@ -355,7 +362,7 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
           const window=rule.catalog?await catalogPage(db,rule):null;
           if(window)catalogPages.set(rule.table,window);
           const batchRows=catchUp?Math.max(rule.batch,CATCH_UP_BATCH_ROWS):rule.batch;
-          const n=await archiveAndPrune(db,rule,now,Math.min(batchRows,maxRows-totalDeleted),
+          const n=await archiveAndPrune(db,rule,now,Math.min(batchRows,maxRows-totalDeleted-backupDeleted),
             {owner,clock,window,columns:columns.get(rule.table)});
           totalDeleted+=n;progress+=n;deleted.set(rule.table,(deleted.get(rule.table)||0)+n);
           if(n===0||window)depleted.add(rule.table); // byte-limited partial batches may still have work
@@ -369,7 +376,7 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
         }
       }
       if(!progress)break;
-    }while(inBudget()&&totalDeleted<maxRows);
+    }while(inBudget()&&totalDeleted+backupDeleted<maxRows);
     runStage='inventory';
     // Accurate backlog for all modified tables even if the deletion budget was
     // reached. Untouched inventory rotates on ordinary scheduled maintenance.
@@ -377,7 +384,7 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
     // Avoid bunching daily full-table censuses on the same request.
     let censusAvailable=true;
     for(const rule of inventory) {
-      if(!deleted.has(rule.table)&&!inBudget())continue;
+      if(!deleted.has(rule.table)&&!(rule.managed==='backup'&&backupDeleted>0)&&!inBudget())continue;
       if(!await owned())throw Error('retention lease lost');
       let stage='inventory';
       try {
