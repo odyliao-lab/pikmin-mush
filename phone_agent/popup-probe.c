@@ -55,7 +55,8 @@ int main(int argc, char **argv) {
         if (t->width != (int)h[0]) continue;
         /* These local variants have only been calibrated at this exact height. */
 #ifndef PIKMIN_1581_ANNOUNCEMENT
-        if ((t->text == p26_text || t->text == p27_text || t->text == p36_text) &&
+        if ((t->text == p26_text || t->text == p27_text ||
+             t->text == p36_text || t->text == p40_text) &&
             t->height != (int)h[1]) continue;
 #endif
         int fixed = !strcmp(t->kind, "dashboard") ||
