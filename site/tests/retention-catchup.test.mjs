@@ -162,7 +162,55 @@ test('expired recovery copies count as backlog; catch-up GC is bounded and prese
  f.sql.exec('BEGIN');for(let i=0;i<10005;i++)q.run(String(i),now-8*DAY,now-1,'old');q.run('keep',now,now+DAY,'keep');f.sql.exec('COMMIT');
  f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',10005,?)").run(now-1);
  const report=await runHistoryRetention(f.db,now);
- assert.equal(report.run.profile,'catch_up');assert.equal(report.run.expiredBackupsDeleted,500);
- assert.equal(report.pendingTotal,9505);assert.equal(f.count('retention_backups'),9506);
- assert.equal(report.tables.find(t=>t.table==='retention_backups').deleted_last_run,500);
+ assert.equal(report.run.profile,'catch_up');assert.equal(report.run.expiredBackupsDeleted,CATCH_UP_ROWS);
+ assert.equal(report.pendingTotal,10005-CATCH_UP_ROWS);assert.equal(f.count('retention_backups'),10006-CATCH_UP_ROWS);
+ assert.equal(report.tables.find(t=>t.table==='retention_backups').deleted_last_run,CATCH_UP_ROWS);
+});
+
+test('recovery collection keeps each delete at 500 and stops issuing batches at the deadline',async()=>{
+ const f=fixture();f.active();let elapsed=0,deletes=0;
+ const put=f.sql.prepare("INSERT INTO retention_backups VALUES('scan_agent_events',?,'{}',?,?,?)");
+ f.sql.exec('BEGIN');for(let i=0;i<2500;i++)put.run(String(i),now-8*DAY,now-1,'old');
+ put.run('keep',now,now+DAY,'keep');f.sql.exec('COMMIT');
+ f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',2500,?)").run(now-1);
+ const prepare=f.db.prepare.bind(f.db);
+ f.db.prepare=q=>{
+  const statement=prepare(q);
+  if(q.startsWith('DELETE FROM retention_backups')){
+   const run=statement.run;
+   statement.run=async function(){
+    assert.ok(this.args[1]<=500&&this.args[3]<=500&&this.args[4]<=500);
+    deletes++;const result=await run.call(this);elapsed+=4000;return result;
+   };
+  }
+  return statement;
+ };
+ const report=await runHistoryRetention(f.db,now,{catchUp:true,clock:()=>now+elapsed});
+ assert.equal(deletes,2);assert.equal(report.run.expiredBackupsDeleted,1000);
+ assert.equal(report.pendingTotal,1500,'modified backup inventory is refreshed even after the time budget');
+ assert.equal(f.count('retention_backups'),1501);
+ assert.equal(report.tables.find(t=>t.table==='retention_backups').deleted_last_run,1000);
+});
+
+test('large recovery backlog is a bounded lower-bound inventory, never a false zero',async()=>{
+ const f=fixture();f.active();const put=f.sql.prepare("INSERT INTO retention_backups VALUES('scan_agent_events',?,'{}',?,?,?)");
+ f.sql.exec('BEGIN');for(let i=0;i<20005;i++)put.run(String(i),now-8*DAY,now-1,'old');f.sql.exec('COMMIT');
+ f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',20005,?)").run(now-1);
+ const report=await runHistoryRetention(f.db,now,{catchUp:true});
+ const table=report.tables.find(t=>t.table==='retention_backups');
+ assert.equal(report.run.expiredBackupsDeleted,CATCH_UP_ROWS);
+ assert.equal(table.eligible_count,10001);assert.equal(table.pendingCountLimit,10001);
+ assert.equal(report.pendingTotal,10001);assert.equal(f.count('retention_backups'),20005-CATCH_UP_ROWS);
+});
+
+test('expired copies and new archives share the original total row budget',async()=>{
+ const f=fixture();f.active();events(f,12000);seedPending(f,12000);
+ const put=f.sql.prepare("INSERT INTO retention_backups VALUES('scan_agent_events',?,'{}',?,?,?)");
+ f.sql.exec('BEGIN');for(let i=0;i<500;i++)put.run('expired-'+i,now-8*DAY,now-1,'old');f.sql.exec('COMMIT');
+ const report=await runHistoryRetention(f.db,now,{catchUp:true});
+ assert.equal(report.run.expiredBackupsDeleted,500);
+ assert.equal(report.run.deleted,CATCH_UP_ROWS-500);
+ assert.equal(report.run.deleted+report.run.expiredBackupsDeleted,CATCH_UP_ROWS);
+ assert.equal(f.count('scan_agent_events'),12000-report.run.deleted);
+ assert.equal(f.count('retention_backups'),report.run.deleted);
 });
