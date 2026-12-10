@@ -11,7 +11,7 @@ on:
       action:
         description: One-time operator action; scheduled maintenance stays unchanged
         type: choice
-        options: [maintenance, expired-backups-drain]
+        options: [maintenance, expired-backups-drain, diagnose-backup-transport]
         default: maintenance
       max_batches:
         description: GC-only pilot or finite drain (1-150 batches, each at most 3000 rows)
@@ -36,14 +36,17 @@ jobs:
       DISCORD_WEBHOOK: ${{ secrets.MUSHROOM_MAINTENANCE_DISCORD_WEBHOOK }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        if: github.event_name == 'workflow_dispatch' && inputs.action == 'expired-backups-drain'
+        if: github.event_name == 'workflow_dispatch' && inputs.action != 'maintenance'
+      - name: Diagnose public transport without credentials
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'diagnose-backup-transport'
+        run: python3 maintenance-worker/expired-backup-drain.py --public-probe
       - name: Drain expired recovery copies (finite operator action)
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'expired-backups-drain'
         env:
           DRAIN_MAX_BATCHES: ${{ inputs.max_batches }}
         run: python3 maintenance-worker/expired-backup-drain.py
       - name: Run bounded maintenance
-        if: github.event_name != 'workflow_dispatch' || inputs.action != 'expired-backups-drain'
+        if: github.event_name != 'workflow_dispatch' || inputs.action == 'maintenance' || inputs.action == ''
         shell: bash
         run: |
           set -euo pipefail

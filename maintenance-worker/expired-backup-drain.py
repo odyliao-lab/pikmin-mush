@@ -1,11 +1,30 @@
 """One finite, serial operator drain; no scheduler and no credential output."""
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
 
 URL = 'https://mush.odyliao.cc/api/controller/retention-backups/gc'
+
+
+def public_probe():
+    # No bearer credential is read or sent. Distinguish edge transport blocking
+    # from the application's expected unauthenticated 401 response.
+    for label, headers in [('stdlib', {}), ('application', {'User-Agent': 'PikminMaintenance/1.0'})]:
+        request = urllib.request.Request(URL, headers=headers)
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args):
+                return None
+        try:
+            reply = urllib.request.build_opener(NoRedirect()).open(request, timeout=30)
+        except urllib.error.HTTPError as error:
+            reply = error
+        with reply:
+            media = reply.headers.get('Content-Type', '').split(';')[0]
+            print(json.dumps({'event': 'public_transport_probe', 'client': label,
+                              'http': reply.status, 'json': media == 'application/json'}))
 
 
 class StopDrain(Exception):
@@ -101,7 +120,10 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        if sys.argv[1:] == ['--public-probe']:
+            public_probe()
+        else:
+            main()
     except StopDrain as error:
         print(json.dumps({'event': 'backup_drain_error', 'stage': error.stage, 'http': error.status}))
         raise SystemExit(1) from None
