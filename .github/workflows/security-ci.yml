@@ -31,6 +31,7 @@ jobs:
         run: |
           bash -n phone_agent/agent.sh
           python3 phone_agent/tests/emulator-access-test.py
+          python3 maintenance-worker/expired-backup-drain-test.py
           python3 phone_agent/tests/scoped-pending-telemetry-test.py
           python3 phone_agent/tests/scoped-empty-recovery-test.py
           python3 phone_agent/tests/scoped-refresh-guard-test.py
