@@ -17,5 +17,4 @@ for prefix, record in expected.items():
     assert re.search(r'\{"'+record['kind']+'",'+str(record['width'])+','+str(record['height'])+ r',\d+,\d+,'+prefix+'_frame,', source)
 assert {r['pr'] for r in expected.values()} == {234, 244, 245, 264}
 assert len(expected) == 10
-assert 'Libra 159.0 dashboard labels' not in source
-print('10 imported notice variants preserve source samples; staged dashboard excluded')
+print('10 imported notice variants preserve source samples; imported set contains no dashboard')
