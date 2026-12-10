@@ -34,6 +34,13 @@ row budgets. Authentication denial, overload, incomplete responses and network
 uncertainty stop the drain; they are not blindly retried. Reconcile the retained
 GET receipt before resuming. A batch-cap stop reports `done=false`, never zero.
 
+For transport diagnosis only, `action=diagnose-backup-transport` makes two
+unauthenticated GETs from the same runner and emits only client label, HTTP
+status and JSON media classification. This action never reads the maintenance
+credential or performs deletion. An expected application 401 proves public
+reachability, not maintenance authorization. Stop a denied authenticated path;
+do not rotate credentials, loosen verification or infer deletion from a probe.
+
 After `hasMore=false`, confirm a new successful ordinary history run and its
 remaining table inventory. A capped cached count of 10,001 is a lower bound,
 not proof that hundreds of thousands of rows were removed. Keep actual deletion
