@@ -1,6 +1,9 @@
 import importlib.util
 import pathlib
 import unittest
+from unittest.mock import patch
+import io
+import os
 
 spec = importlib.util.spec_from_file_location('drain', pathlib.Path(__file__).with_name('expired-backup-drain.py'))
 drain = importlib.util.module_from_spec(spec)
@@ -56,6 +59,28 @@ class Tests(unittest.TestCase):
         for cap in [0, 151, True]:
             with self.assertRaises(drain.StopDrain):
                 drain.run(lambda _: self.fail('unexpected request'), cap)
+
+    def test_public_probe_never_sends_credential(self):
+        class Reply:
+            status = 401
+            headers = {'Content-Type': 'application/json'}
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+        calls = []
+        self_test = self
+        class Opener:
+            def open(self, request, timeout):
+                calls.append(request)
+                self_test.assertEqual(request.full_url, drain.URL)
+                self_test.assertFalse(request.has_header('Authorization'))
+                self_test.assertEqual(request.get_method(), 'GET')
+                return Reply()
+        with patch.dict(os.environ, {'MAINTENANCE_TOKEN': 'PRIVATE_TEST_VALUE'}), \
+             patch.object(drain.urllib.request, 'build_opener', return_value=Opener()), \
+             patch('sys.stdout', new_callable=io.StringIO) as out:
+            drain.public_probe()
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn('PRIVATE_TEST_VALUE', out.getvalue())
 
 
 if __name__ == '__main__':
