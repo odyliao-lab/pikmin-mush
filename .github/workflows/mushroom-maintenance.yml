@@ -7,6 +7,16 @@ on:
     # Preserve the existing independent hourly fleet-health warning.
     - cron: '13 * * * *'
   workflow_dispatch:
+    inputs:
+      action:
+        description: One-time operator action; scheduled maintenance stays unchanged
+        type: choice
+        options: [maintenance, expired-backups-drain]
+        default: maintenance
+      max_batches:
+        description: GC-only pilot or finite drain (1-150 batches, each at most 3000 rows)
+        type: string
+        default: '5'
 
 permissions:
   contents: read
@@ -18,14 +28,22 @@ concurrency:
 jobs:
   maintenance:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'expired-backups-drain' && 45 || 5 }}
     env:
       MAINTENANCE_TOKEN: ${{ secrets.MUSHROOM_MAINTENANCE_TOKEN }}
       EVENT_NAME: ${{ github.event_name }}
       SCHEDULE: ${{ github.event.schedule }}
       DISCORD_WEBHOOK: ${{ secrets.MUSHROOM_MAINTENANCE_DISCORD_WEBHOOK }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'expired-backups-drain'
+      - name: Drain expired recovery copies (finite operator action)
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'expired-backups-drain'
+        env:
+          DRAIN_MAX_BATCHES: ${{ inputs.max_batches }}
+        run: python3 maintenance-worker/expired-backup-drain.py
       - name: Run bounded maintenance
+        if: github.event_name != 'workflow_dispatch' || inputs.action != 'expired-backups-drain'
         shell: bash
         run: |
           set -euo pipefail
