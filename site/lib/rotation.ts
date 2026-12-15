@@ -1,3 +1,4 @@
+import { sameRoster } from "./fleet-policy.mjs";
 import { ensureSchema, runtime } from "./cloud";
 import {
   buildScanPlan, COUNTRY_PACK_CATALOG, normalizeScanConfig, type ScanConfig,
@@ -164,10 +165,10 @@ export async function ensureDailyRotation(now = Date.now()) {
     .first<{ count: number }>();
   if (Number(pendingVerification?.count ?? 0) > 0) return null;
 
-  const planned = await balancedPlan(agents.map((agent) => agent.id), now);
+  const window = rotationWindow(now);
   const existing = await db.prepare(
     "SELECT * FROM scan_rotation_runs WHERE schedule_date=?",
-  ).bind(planned.scheduleDate).first<RotationRunRow>();
+  ).bind(window.scheduleDate).first<RotationRunRow>();
   let lockAcquired = false;
   if (existing?.status === "completed") {
     // Preserve the in-flight window while Virgo rejoins. Apply the new packs
@@ -185,36 +186,38 @@ export async function ensureDailyRotation(now = Date.now()) {
       ORDER BY id DESC LIMIT 1`).bind(existing.job_id ?? 0).first<{ id: number }>();
     if (operatorJob) return existing;
 
-    let existingPlan: Array<{ agentId: string; id: string; packs: string[] }> = [];
-    try {
-      const parsed = JSON.parse(existing.assignments_json);
-      if (Array.isArray(parsed)) {
-        existingPlan = parsed.map((item) => ({
-          agentId: String(item?.agentId ?? ""),
-          id: String(item?.id ?? ""),
-          packs: Array.isArray(item?.packs) ? item.packs.map(String) : [],
-        })).sort((left, right) => left.agentId.localeCompare(right.agentId));
-      }
-    } catch {
-      existingPlan = [];
-    }
-    const expectedPlan = planned.assignments.map((item) => ({
-      agentId: item.agentId,
-      id: item.id,
-      packs: item.packs,
-    })).sort((left, right) => left.agentId.localeCompare(right.agentId));
-    if (JSON.stringify(existingPlan) === JSON.stringify(expectedPlan)) return existing;
-    const reacquired = await db.prepare(`UPDATE scan_rotation_runs SET
-        status='running', message='Agent 或輪替方案變更，重新平衡今日區域', updated_at=?
-      WHERE schedule_date=? AND status='completed' AND assignments_json=?`)
-      .bind(now, planned.scheduleDate, existing.assignments_json).run();
-    lockAcquired = Boolean(reacquired.meta.changes);
-    if (!lockAcquired) {
-      return db.prepare("SELECT * FROM scan_rotation_runs WHERE schedule_date=?")
-        .bind(planned.scheduleDate).first<RotationRunRow>();
-    }
+    const existingPlan = JSON.parse(existing.assignments_json) as BalancedRotation["assignments"];
+    const ids = agents.map(a=>a.id);
+    if (sameRoster(existingPlan, ids) || !existing.job_id) return existing;
+    // The live queue is authoritative. Change preferences only, never a lease,
+    // cycle, completed point, or an operator job. Late joins can borrow work.
+    const remaining = await db.prepare(`SELECT country, COUNT(*) AS n FROM scan_targets
+      WHERE job_id=? AND status='queued' AND verification_kind='' GROUP BY country`)
+      .bind(existing.job_id).all<{country:string;n:number}>();
+    if (!remaining.results.length) return existing;
+    const counts = new Map(remaining.results.map(row=>[row.country,row.n]));
+    const loads = Object.fromEntries(COUNTRY_PACK_CATALOG.map(p=>[p.id,counts.get(p.name)??0.001]));
+    const expectedPlan = planDailyRotation(ids, now, loads).assignments.map(route=>({
+      ...route, countries:packNames(route.packs),
+    }));
+    const guard = `EXISTS (SELECT 1 FROM scan_rotation_runs r JOIN scan_jobs j ON j.id=r.job_id
+      WHERE r.schedule_date=? AND r.status='completed' AND r.job_id=? AND r.assignments_json=?
+      AND j.status IN ('running','queued'))
+      AND NOT EXISTS (SELECT 1 FROM controller_dispatches WHERE state='active')
+      AND NOT EXISTS (SELECT 1 FROM scan_targets WHERE verification_kind<>'' AND status IN ('queued','leased'))`;
+    const args = [window.scheduleDate,existing.job_id,existing.assignments_json];
+    await db.batch([
+      ...expectedPlan.map(route=>db.prepare(`UPDATE scan_agents SET region_tags_json=?,updated_at=?
+        WHERE id=? AND enabled=1 AND paused=0 AND ${guard}`)
+        .bind(JSON.stringify(route.countries),now,route.agentId,...args)),
+      db.prepare(`UPDATE scan_rotation_runs SET assignments_json=?,updated_at=?,message='保留進度，重新分配剩餘路線'
+        WHERE schedule_date=? AND ${guard}`).bind(JSON.stringify(expectedPlan),now,window.scheduleDate,...args),
+    ]);
+    return db.prepare("SELECT * FROM scan_rotation_runs WHERE schedule_date=?")
+      .bind(window.scheduleDate).first<RotationRunRow>();
   }
 
+  const planned = await balancedPlan(agents.map(a=>a.id),now);
   if (!lockAcquired) {
     const inserted = await db.prepare(`INSERT OR IGNORE INTO scan_rotation_runs (
         schedule_date, status, assignments_json, message, created_at, updated_at

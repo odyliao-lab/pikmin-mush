@@ -27,3 +27,8 @@ export function rotationEligibleAgents(agents, slot, now) {
     Number(agent.last_seen) > now - 30 * 60_000 &&
     qualifiedForSlot(agent.capabilities_json, slot));
 }
+
+export function sameRoster(routes, ids) {
+  const previous = new Set(routes.map(route=>route.agentId));
+  return previous.size === ids.length && ids.every(id=>previous.has(id));
+}
