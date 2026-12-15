@@ -52,12 +52,12 @@ export const RULES = [
       AND NOT EXISTS (SELECT 1 FROM scan_logs l WHERE l.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_target_history h WHERE h.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_rotation_runs r WHERE r.job_id=scan_jobs.id)`},
-  {table:'mushroom_challenges',key:'key',time:'first_recorded_at',days:RETENTION_DAYS,batch:1000,bindings:2,catalog:true,
+  {table:'mushroom_challenges',key:'key',time:'first_recorded_at',days:RETENTION_DAYS,scale:1000,batch:1000,bindings:2,catalog:true,
     where:`first_recorded_at<? AND last_observed_at<?
       AND NOT EXISTS (SELECT 1 FROM mushroom_observations o WHERE o.challenge_key=mushroom_challenges.key)
       AND NOT EXISTS (SELECT 1 FROM mushrooms m WHERE m.id=mushroom_challenges.location_id
         AND COALESCE(m.start_ms,0)=mushroom_challenges.start_ms)`},
-  {table:'mushroom_locations',key:'id',textKey:true,time:'last_recorded_at',days:RETENTION_DAYS,batch:500,catalog:true,
+  {table:'mushroom_locations',key:'id',textKey:true,time:'last_recorded_at',days:RETENTION_DAYS,scale:1000,batch:500,catalog:true,
     where:`last_recorded_at<?
       AND NOT EXISTS (SELECT 1 FROM mushroom_challenges c WHERE c.location_id=mushroom_locations.id)
       AND NOT EXISTS (SELECT 1 FROM mushrooms m WHERE m.id=mushroom_locations.id)`},

@@ -210,6 +210,29 @@ test('old unreferenced identities expire, but live observations, locations, and 
  assert.ok(!RULES.some(r=>['scan_agents','agent_state','scan_rotation_settings'].includes(r.table)));
 });
 
+test('catalog expiration compares stored seconds and preserves records at the cutoff or seen recently',async()=>{
+ const f=fixture();f.active();
+ const cutoff=Math.floor((now-3*DAY)/1000);
+ const location=f.sql.prepare('INSERT INTO mushroom_locations VALUES(?,1,2,?,?)');
+ const challenge=f.sql.prepare("INSERT INTO mushroom_challenges VALUES(?,?,1,'challenge_start',?,?)");
+ location.run('orphan-expired',cutoff-1,cutoff-1);
+ location.run('orphan-at-cutoff',cutoff-1,cutoff);
+ location.run('orphan-revisited',cutoff-1,cutoff+1);
+ location.run('challenge-locations',cutoff-1,cutoff);
+ challenge.run('expired','challenge-locations',cutoff-1,cutoff-1);
+ challenge.run('at-cutoff','challenge-locations',cutoff-1,cutoff);
+ challenge.run('recent','challenge-locations',cutoff+1,cutoff+1);
+
+ const report=await runHistoryRetention(f.db,now);
+ assert.equal(report.run.deleted,2);
+ assert.equal(report.run.recoveryRows,2);
+ assert.deepEqual(f.sql.prepare('SELECT key FROM mushroom_challenges ORDER BY key').all().map(r=>r.key),['at-cutoff','recent']);
+ assert.deepEqual(f.sql.prepare('SELECT id FROM mushroom_locations ORDER BY id').all().map(r=>r.id),
+  ['challenge-locations','orphan-at-cutoff','orphan-revisited']);
+ assert.equal(await restoreRetentionBackup(f.db,'mushroom_challenges','expired',now),true);
+ assert.equal(await restoreRetentionBackup(f.db,'mushroom_locations','orphan-expired',now),true);
+});
+
 test('catalog cleanup pages past referenced identities and does not expose its cursor',async()=>{
  const f=fixture();f.active();
  const createLocation=f.sql.prepare('INSERT INTO mushroom_locations VALUES(?,1,2,1,1)');
