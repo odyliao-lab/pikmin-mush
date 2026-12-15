@@ -1,3 +1,4 @@
+import * as adaptive from '../lib/adaptive.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
@@ -9,7 +10,7 @@ import {planDailyRotation} from '../lib/rotation-plan.mjs';
 const catalog = {};
 new Function('exports','require',ts.transpileModule(readFileSync(new URL('../lib/scan-plans.ts',import.meta.url),'utf8'),
   {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(catalog,name=>{
-    assert.equal(name,'./land-mask.mjs'); return land;
+    if(name==='./adaptive.mjs')return adaptive; assert.equal(name,'./land-mask.mjs'); return land;
   });
 const {COUNTRY_PACK_CATALOG,buildScanPlan,normalizeScanConfig}=catalog;
 

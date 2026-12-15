@@ -1,3 +1,4 @@
+import * as adaptive from '../lib/adaptive.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
@@ -17,7 +18,7 @@ function load(path, dependencies = {}, extra = '') {
       require(name) { assert.ok(Object.hasOwn(dependencies,name),name); return dependencies[name]; }});
   return exports;
 }
-const catalog = load('lib/scan-plans.ts',{'./land-mask.mjs':landMask});
+const catalog = load('lib/scan-plans.ts',{'./adaptive.mjs':adaptive,'./land-mask.mjs':landMask});
 
 function fixture(t, count=5) {
   const sql = new DatabaseSync(':memory:'); t.after(()=>sql.close());
@@ -52,7 +53,7 @@ function fixture(t, count=5) {
     sameOrigin:r=>r.headers.get('Origin')==='https://fixture.test',noStoreJson:(v,s=200)=>Response.json(v,{status:s})};
   const scans={appendScanLog:async()=>{},parseJobPlan:j=>JSON.parse(j.plan_json)};
   const targets=load('lib/targets.ts',{'./cloud':cloud,'./scans':scans});
-  const rotation=load('lib/rotation.ts',{'./cloud':cloud,'./scan-plans':catalog,'./scans':scans,'./targets':targets,
+  const rotation=load('lib/rotation.ts',{'./adaptive.mjs':adaptive,'./cloud':cloud,'./scan-plans':catalog,'./scans':scans,'./targets':targets,
     './rotation-plan.mjs':plans,'./fleet-policy.mjs':policy});
   let sequence=0;
   const fleet=load('lib/fleet.ts',{'./cloud':cloud,'./scans':scans,'./rotation':rotation,'./targets':targets,
@@ -213,4 +214,21 @@ test('changed automatic route revision reconciles once, preserving the original 
   const config=JSON.parse(f.sql.prepare('SELECT config_json FROM scan_jobs WHERE id=?').get(next.job_id).config_json);
   assert.equal(config.landMaskRevision,landMask.LAND_MASK_REVISION);
   assert.equal(plans.rotationWindow(f.now).nextSwitchAt,plans.rotationWindow(f.now+2000).nextSwitchAt);
+});
+
+test('ordinary roster churn keeps the job, all points and in-flight ownership',async t=>{
+  const f=fixture(t,8);
+  const run=await f.rotation.ensureDailyRotation(f.now);
+  const first=f.sql.prepare('SELECT id FROM scan_targets ORDER BY id LIMIT 1').get().id;
+  f.sql.prepare("UPDATE scan_targets SET status='leased',lease_agent_id='a1' WHERE id=?").run(first);
+  f.sql.prepare("UPDATE scan_targets SET status='completed' WHERE id=?").run(first+1);
+  const snapshot=()=>f.sql.prepare('SELECT id,status,lease_agent_id FROM scan_targets ORDER BY id').all();
+  const points=snapshot();
+  for(const enabled of [0,1]){
+    f.sql.prepare("UPDATE scan_agents SET enabled=? WHERE id='a2'").run(enabled);
+    const after=await f.rotation.ensureDailyRotation(f.now+1000);
+    assert.equal(after.job_id,run.job_id);
+    assert.equal(JSON.parse(after.assignments_json).length,7+enabled);
+    assert.deepEqual(snapshot(),points);
+  }
 });

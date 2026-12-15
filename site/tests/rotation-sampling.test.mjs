@@ -1,3 +1,4 @@
+import * as adaptive from '../lib/adaptive.mjs';
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -10,7 +11,7 @@ const source = readFileSync(new URL("../lib/scan-plans.ts", import.meta.url), "u
 const exports = {};
 new Script(ts.transpileModule(source, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
-} }).outputText).runInNewContext({ exports, require: name => { assert.equal(name,"./land-mask.mjs"); return landMask; } });
+} }).outputText).runInNewContext({ exports, require: name => { if(name==='./adaptive.mjs')return adaptive; assert.equal(name,"./land-mask.mjs"); return landMask; } });
 const { buildScanPlan, normalizeScanConfig, COUNTRY_PACK_CATALOG } = exports;
 
 test("curated route city counts match the catalogue", () => {

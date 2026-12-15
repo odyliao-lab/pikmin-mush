@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import Efficiency from './efficiency';
 import ReportAudit from './report-audit';
 import GpsSettings from './gps-settings';
 import {useVisiblePolling} from './use-visible-polling';
@@ -789,6 +790,7 @@ export default function AdminClient({
           <div><span>AGENT FLEET</span><h2>全球掃描節點</h2></div>
           <small>最多啟用 {MAX_ENABLED_AGENTS} 台；每日 04:00、12:00、20:00（台北）按資格換區。</small>
         </div>
+        <Efficiency/>
         <div className={styles.agentGrid}>
           {dashboard?.agents.map((agent) => (
             <details key={agent.id} className={styles.agentDisclosure}>

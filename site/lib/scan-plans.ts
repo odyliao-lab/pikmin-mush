@@ -1,3 +1,4 @@
+import {redistribute} from "./adaptive.mjs";
 import { cityLandAllows, LAND_MASK_REVISION } from "./land-mask.mjs";
 
 export type ScanRegion = {
@@ -32,6 +33,8 @@ export type ScanConfig = {
   loop: boolean;
   landMaskRevision?: string;
   /** Scheduled fleet only: evenly sample this many grid points per city each cycle. */
+  allocationMode?: string;
+  cityScores?: Record<string,number>;
   rotationSamplesPerCity?: number;
   rotationCitySampling?: { policy: 'berlin-3x-v1'; donorCountries: string[] };
   rotationCoverageTrial?: 'kansas-city-4km' | 'bangkok-outer-20261121';
@@ -827,6 +830,10 @@ export function normalizeScanConfig(input: unknown): ScanConfig {
     if (latMin > latMax || lngMin > lngMax) throw new Error("GPS 範圍上下界不正確");
     config.custom = { latMin, latMax, lngMin, lngMax };
   }
+  if(config.rotationSamplesPerCity && body.cityScores && typeof body.cityScores==='object') {
+    config.cityScores=Object.fromEntries(Object.entries(body.cityScores).filter(([,v])=>
+      typeof v==='number' && Number.isFinite(v) && v>0).slice(0,1000)) as Record<string,number>;
+  }
   const sampling=body.rotationCitySampling as Record<string,unknown>|undefined;
   if(mode==='auto' && sampling?.policy==='berlin-3x-v1' && Array.isArray(sampling.donorCountries)) {
     config.rotationCitySampling={policy:'berlin-3x-v1',donorCountries:
@@ -981,6 +988,8 @@ export function buildScanPlan(
       }
     }
   }
+  if(config.cityScores && config.rotationSamplesPerCity && !config.rotationCoverageTrial)
+    redistribute(regions,grids,limits,config.cityScores);
   regions.forEach((region, regionIndex) => {
     const regionCenter = center(region);
     // 2026-08-20 之前這裡是 distance/10（上限 120 秒）疊加 cooldownS 下限，
