@@ -125,7 +125,7 @@ function assertPacksHaveCrossedMidnight(packs, window, now) {
   if (notReady.length) throw new Error(`尚未安全跨日，拒絕派送：${notReady.join("、")}`);
 }
 
-function assignmentsFor(agentIds, window, cycle, now, workloads = {}) {
+function assignmentsFor(agentIds, window, cycle, now, workloads = {}, capacities = {}) {
   const routes = ROUTES[window.slot];
   const weight = pack => workloads[pack] ?? PACK_CITY_COUNTS[pack];
   for (const pack of routes.flatMap(route => route.packs))
@@ -140,11 +140,16 @@ function assignmentsFor(agentIds, window, cycle, now, workloads = {}) {
       label: `${window.slot} 均衡路線 ${index + 1}`,
       packs: [], cityCount: 0, workload: 0,
     }));
+    const load = route => {
+      const index = selected.indexOf(route);
+      const id = agentIds[mod(cycle,2) ? selected.length-1-index : index];
+      return route.workload / (capacities[id] || 1);
+    };
     for (const pack of packs) {
       const count = PACK_CITY_COUNTS[pack];
       if (!count) throw new Error(`輪替城市數未設定：${pack}`);
       const route = selected.reduce((smallest, candidate) =>
-        candidate.workload < smallest.workload ? candidate : smallest);
+        load(candidate) < load(smallest) ? candidate : smallest);
       route.packs.push(pack);
       route.cityCount += count;
       route.workload += weight(pack);
@@ -211,14 +216,14 @@ export function rotationWindow(now = Date.now()) {
   };
 }
 
-export function planDailyRotation(agentIds, now = Date.now(), workloads = {}) {
+export function planDailyRotation(agentIds, now = Date.now(), workloads = {}, capacities = {}) {
   const agents = [...new Set(agentIds.map(String).filter(Boolean))].sort();
   const window = rotationWindow(now);
   if (!agents.length) return { ...window, assignments: [] };
   if (agents.length > MAX_ENABLED_AGENTS) throw new Error(`自動輪替最多支援 ${MAX_ENABLED_AGENTS} 個啟用 Agent`);
   return {
     ...window, cycle: window.dayOffset, dayIndex: 0,
-    assignments: assignmentsFor(agents, window, window.dayOffset, now, workloads),
+    assignments: assignmentsFor(agents, window, window.dayOffset, now, workloads, capacities),
   };
 }
 

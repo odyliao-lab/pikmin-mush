@@ -1,3 +1,4 @@
+import {capacity, effortSql, cityScores, yieldSql} from "./adaptive.mjs";
 import { sameRoster } from "./fleet-policy.mjs";
 import { ensureSchema, runtime } from "./cloud";
 import {
@@ -5,7 +6,7 @@ import {
 } from "./scan-plans";
 import { appendScanLog } from "./scans";
 import { materializeTargets } from "./targets";
-import { planDailyRotation, planManualRedeploy, rotationWindow, holdCurrentRegionAssignments } from "./rotation-plan.mjs";
+import { REGION_PLAN_REVISION, planDailyRotation, planManualRedeploy, rotationWindow, holdCurrentRegionAssignments } from "./rotation-plan.mjs";
 import { rotationEligibleAgents } from "./fleet-policy.mjs";
 
 const LOCK_STALE_MS = 5 * 60_000;
@@ -49,7 +50,68 @@ function coverageTrialFor(plan: BalancedRotation, manual = false): ScanConfig["r
   if (!manual && plan.slot === "asia" && plan.localDate === "2026-11-21") return "bangkok-outer-20261121";
   if (plan.slot === "americas" && runtime().FLEET_KANSAS_CITY_TRIAL_DATE === plan.localDate) return "kansas-city-4km";
 }
-async function balancedPlan(agentIds: string[], now: number, manual = false): Promise<BalancedRotation> {
+async function allocationEvidence(now:number, slot:string, ids:string[]) {
+  const fallback={mode:'shadow',scores:{} as Record<string,number>,weights:{} as Record<string,number>};
+  const db=runtime().DB;
+  try {
+    await db.prepare("INSERT OR IGNORE INTO maintenance_state(name,last_run_at) VALUES ('allocation-history-v2',?)").bind(now).run();
+    const epoch=await db.prepare("SELECT last_run_at FROM maintenance_state WHERE name='allocation-history-v2'").first<{last_run_at:number}>();
+    if(!epoch?.last_run_at || now-epoch.last_run_at<86400000) return fallback;
+    const history=await db.prepare(yieldSql).bind(Math.max(epoch.last_run_at,now-70*3600000),now).all();
+    const scores=cityScores(history.results);
+    if(!Object.keys(scores).length) return fallback;
+    const previous=await db.prepare(`SELECT j.id,json_extract(j.config_json,'$.allocationMode') AS mode
+      FROM scan_rotation_runs r JOIN scan_jobs j ON r.job_id=j.id
+      WHERE r.schedule_date LIKE ? AND r.status='completed' AND j.created_at>=?
+      ORDER BY j.id DESC LIMIT 1`).bind('%-'+slot,now-30*3600000).first<{id:number;mode:string}>();
+    if(previous && ['canary','weighted'].includes(previous.mode)) {
+      const proof=await db.prepare(`WITH regular AS (
+        SELECT id,country,city,status,completed_agent_id FROM scan_targets
+        WHERE job_id=?1 AND cycle=0 AND verification_kind=''
+        UNION ALL SELECT h.id,h.country,h.city,h.status,h.completed_agent_id FROM scan_target_history h
+        WHERE h.job_id=?1 AND h.cycle=0 AND h.verification_kind=''
+          AND NOT EXISTS (SELECT 1 FROM scan_targets t WHERE t.id=h.id))
+        SELECT COUNT(DISTINCT country||'/'||city) AS total,
+          COUNT(DISTINCT CASE WHEN status='completed' THEN country||'/'||city END) covered,
+          SUM(status='failed') failures,
+          COUNT(DISTINCT CASE WHEN status='completed' AND completed_agent_id='agent-libra-a6ee0460'
+            AND id IN (SELECT target_id FROM mushroom_observations WHERE agent_id='agent-libra-a6ee0460'
+              AND received_at>=?2 AND level IN (3,4)) THEN id END) accepted FROM regular`)
+        .bind(previous.id,Math.floor((now-30*3600000)/1000)).first<{total:number;covered:number;failures:number;accepted:number}>();
+      if(proof && proof.total>0 && proof.covered>=.95*proof.total && !proof.failures && proof.accepted>=3)
+        return {mode:'weighted',scores,weights:await speeds(ids,now)};
+    }
+    return {mode:'canary',scores,weights:{}};
+  } catch { return fallback; }
+}
+
+async function speeds(ids:string[], now:number) {
+  try {
+    const data=await runtime().DB.prepare(effortSql).bind(now-24*3600000,now).all();
+    return capacity(data.results,ids);
+  } catch { return capacity([],ids); }
+}
+
+// Keep each country contiguous. Visit the nearest remaining country from
+// the previous capital/first city, using angular distance across the dateline.
+function orderPacks(plan:BalancedRotation) {
+  const centers=new Map<string,readonly [string,number,number]>(COUNTRY_PACK_CATALOG.map(p=>[p.id,p.cities[0]]));
+  for(const route of plan.assignments) {
+    for(let i=1;i<route.packs.length;i++) {
+      const [,lat,lng]=centers.get(route.packs[i-1])!;
+      const rad=Math.PI/180;
+      function distance(id:string) {
+        const [,y,x]=centers.get(id)!;
+        return Math.sin((lat-y)*rad/2)**2+Math.cos(lat*rad)*Math.cos(y*rad)*Math.sin((lng-x)*rad/2)**2;
+      }
+      const tail=route.packs.slice(i).sort((a,b)=>distance(a)-distance(b));
+      route.packs.splice(i,tail.length,...tail);
+    }
+  }
+  return plan;
+}
+
+async function balancedPlan(agentIds: string[], now: number, manual = false, weights:Record<string,number> = {}): Promise<BalancedRotation> {
   const planner = manual ? planManualRedeploy : planDailyRotation;
   const provisional = planner(agentIds, now) as BalancedRotation;
   const latest = await runtime().DB.prepare("SELECT config_json FROM scan_jobs ORDER BY id DESC LIMIT 1")
@@ -72,7 +134,9 @@ async function balancedPlan(agentIds: string[], now: number, manual = false): Pr
     if (workloadCache.size >= 8) workloadCache.clear();
     workloadCache.set(key, workloads);
   }
-  return planner(agentIds, now, workloads) as BalancedRotation;
+  if(manual) return planner(agentIds, now, workloads) as BalancedRotation;
+  const result=planDailyRotation(agentIds,now,workloads,weights) as BalancedRotation;
+  return Object.keys(weights).length ? orderPacks(result) : result;
 }
 
 function packNames(packIds: string[]) {
@@ -97,6 +161,7 @@ function scanConfig(base: unknown, packs: string[], agentCount: number, slot: st
     Math.floor(600 * Math.max(1, agentCount) / Math.max(1, cities))));
   return normalizeScanConfig({
     ...previous,
+    cityScores: undefined,
     mode: "auto",
     countryPacks: packs,
     // Scheduled fleet coverage always returns to the 1km global profile.
@@ -187,42 +252,53 @@ export async function ensureDailyRotation(now = Date.now()) {
     if (operatorJob) return existing;
 
     const existingPlan = JSON.parse(existing.assignments_json) as BalancedRotation["assignments"];
-    const ids = agents.map(a=>a.id);
-    if (sameRoster(existingPlan, ids) || !existing.job_id) return existing;
-    // The live queue is authoritative. Change preferences only, never a lease,
-    // cycle, completed point, or an operator job. Late joins can borrow work.
-    const remaining = await db.prepare(`SELECT country, COUNT(*) AS n FROM scan_targets
-      WHERE job_id=? AND status='queued' AND verification_kind='' GROUP BY country`)
-      .bind(existing.job_id).all<{country:string;n:number}>();
-    if (!remaining.results.length) return existing;
-    const counts = new Map(remaining.results.map(row=>[row.country,row.n]));
-    const loads = Object.fromEntries(COUNTRY_PACK_CATALOG.map(p=>[p.id,counts.get(p.name)??0.001]));
-    const expectedPlan = planDailyRotation(ids, now, loads).assignments.map(route=>({
-      ...route, countries:packNames(route.packs),
-    }));
-    const guard = `EXISTS (SELECT 1 FROM scan_rotation_runs r JOIN scan_jobs j ON j.id=r.job_id
-      WHERE r.schedule_date=? AND r.status='completed' AND r.job_id=? AND r.assignments_json=?
-      AND j.status IN ('running','queued'))
-      AND NOT EXISTS (SELECT 1 FROM controller_dispatches WHERE state='active')
-      AND NOT EXISTS (SELECT 1 FROM scan_targets WHERE verification_kind<>'' AND status IN ('queued','leased'))`;
-    const args = [window.scheduleDate,existing.job_id,existing.assignments_json];
-    await db.batch([
-      ...expectedPlan.map(route=>db.prepare(`UPDATE scan_agents SET region_tags_json=?,updated_at=?
-        WHERE id=? AND enabled=1 AND paused=0 AND ${guard}`)
-        .bind(JSON.stringify(route.countries),now,route.agentId,...args)),
-      db.prepare(`UPDATE scan_rotation_runs SET assignments_json=?,updated_at=?,message='保留進度，重新分配剩餘路線'
-        WHERE schedule_date=? AND ${guard}`).bind(JSON.stringify(expectedPlan),now,window.scheduleDate,...args),
-    ]);
-    return db.prepare("SELECT * FROM scan_rotation_runs WHERE schedule_date=?")
-      .bind(window.scheduleDate).first<RotationRunRow>();
+    if (existingPlan.length && existingPlan.every(route=>route.id.endsWith(REGION_PLAN_REVISION) ||
+      route.id.endsWith(REGION_PLAN_REVISION+'-manual'))) {
+      const ids = agents.map(a=>a.id);
+      if (sameRoster(existingPlan, ids) || !existing.job_id) return existing;
+      // The live queue is authoritative. Change preferences only, never a lease,
+      // cycle, completed point, or an operator job. Late joins can borrow work.
+      const remaining = await db.prepare(`SELECT country, COUNT(*) AS n FROM scan_targets
+        WHERE job_id=? AND status='queued' AND verification_kind='' GROUP BY country`)
+        .bind(existing.job_id).all<{country:string;n:number}>();
+      if (!remaining.results.length) return existing;
+      const counts = new Map(remaining.results.map((row:{country:string;n:number})=>[row.country,row.n]));
+      const loads = Object.fromEntries(COUNTRY_PACK_CATALOG.map(p=>[p.id,counts.get(p.name)??0.001]));
+      const job=await db.prepare("SELECT json_extract(config_json,'$.allocationMode') AS mode FROM scan_jobs WHERE id=?")
+        .bind(existing.job_id).first<{mode:string}>();
+      const updated=planDailyRotation(ids,now,loads,job?.mode==='weighted'?await speeds(ids,now):{}) as BalancedRotation;
+      const expectedPlan = (job?.mode==='weighted'?orderPacks(updated):updated).assignments.map(route=>({
+        ...route, countries:packNames(route.packs),
+      }));
+      const guard = `EXISTS (SELECT 1 FROM scan_rotation_runs r JOIN scan_jobs j ON j.id=r.job_id
+        WHERE r.schedule_date=? AND r.status='completed' AND r.job_id=? AND r.assignments_json=?
+        AND j.status IN ('running','queued'))
+        AND NOT EXISTS (SELECT 1 FROM controller_dispatches WHERE state='active')
+        AND NOT EXISTS (SELECT 1 FROM scan_targets WHERE verification_kind<>'' AND status IN ('queued','leased'))`;
+      const args = [window.scheduleDate,existing.job_id,existing.assignments_json];
+      await db.batch([
+        ...expectedPlan.map(route=>db.prepare(`UPDATE scan_agents SET region_tags_json=?,updated_at=?
+          WHERE id=? AND enabled=1 AND paused=0 AND ${guard}`)
+          .bind(JSON.stringify(route.countries),now,route.agentId,...args)),
+        db.prepare(`UPDATE scan_rotation_runs SET assignments_json=?,updated_at=?,message='保留進度，重新分配剩餘路線'
+          WHERE schedule_date=? AND ${guard}`).bind(JSON.stringify(expectedPlan),now,window.scheduleDate,...args),
+      ]);
+      return db.prepare("SELECT * FROM scan_rotation_runs WHERE schedule_date=?")
+        .bind(window.scheduleDate).first<RotationRunRow>();
+    }
+    // Only an incompatible plan revision requires a new queue.
+    const claim=await db.prepare(`UPDATE scan_rotation_runs SET status='running',updated_at=?
+      WHERE schedule_date=? AND status='completed' AND assignments_json=?`)
+      .bind(now,window.scheduleDate,existing.assignments_json).run();
+    if (!claim.meta.changes) return existing;
+    lockAcquired=true;
   }
 
-  const planned = await balancedPlan(agents.map(a=>a.id),now);
   if (!lockAcquired) {
     const inserted = await db.prepare(`INSERT OR IGNORE INTO scan_rotation_runs (
         schedule_date, status, assignments_json, message, created_at, updated_at
       ) VALUES (?, 'running', '[]', '準備每日自動換區', ?, ?)`)
-      .bind(planned.scheduleDate, now, now).run();
+      .bind(window.scheduleDate, now, now).run();
     lockAcquired = Boolean(inserted.meta.changes);
   }
   if (!lockAcquired) {
@@ -230,14 +306,17 @@ export async function ensureDailyRotation(now = Date.now()) {
         status='running', message='重新執行未完成的每日換區', updated_at=?
       WHERE schedule_date=? AND status<>'completed'
         AND (status='failed' OR updated_at<?)`)
-      .bind(now, planned.scheduleDate, now - LOCK_STALE_MS).run();
+      .bind(now, window.scheduleDate, now - LOCK_STALE_MS).run();
     if (!acquired.meta.changes) {
       return db.prepare("SELECT * FROM scan_rotation_runs WHERE schedule_date=?")
-        .bind(planned.scheduleDate).first<RotationRunRow>();
+        .bind(window.scheduleDate).first<RotationRunRow>();
     }
   }
 
   try {
+    const ids=agents.map(a=>a.id);
+    const evidence=await allocationEvidence(now,window.slot,ids);
+    const planned=await balancedPlan(ids,now,false,evidence.weights);
     const latest = await db.prepare("SELECT config_json FROM scan_jobs ORDER BY id DESC LIMIT 1")
       .first<{ config_json: string }>();
     let previousConfig: unknown = {};
@@ -253,7 +332,24 @@ export async function ensureDailyRotation(now = Date.now()) {
     const selectedPacks = [...new Set(assignments.flatMap((item) => item.packs))];
     const config = scanConfig(previousConfig, selectedPacks, assignments.length, planned.slot, assignments,
       coverageTrialFor(planned));
+    const trial=assignments.find(a=>a.agentId==='agent-libra-a6ee0460');
+    const allowed=new Set(evidence.mode==='weighted'?assignments.flatMap(a=>a.countries):trial?.countries??[]);
+    const candidates=Object.entries(evidence.scores).filter(([key])=>allowed.has(JSON.parse(key)[0]));
+    const scores=Object.fromEntries(candidates);
+    config.allocationMode=evidence.mode==='weighted'?'weighted':'shadow';
+    if(!config.rotationCoverageTrial && Object.keys(scores).length>=2) {
+      config.cityScores=scores;
+      config.allocationMode=evidence.mode;
+    }
     const { regions, targets } = buildScanPlan(config, null);
+    if(config.allocationMode==='canary'){
+      const baseline=buildScanPlan({...config,cityScores:undefined},null);
+      const differs=baseline.targets.some((t,i)=>t.city!==targets[i]?.city || t.pointIndex!==targets[i]?.pointIndex);
+      if(!differs) {
+        config.allocationMode='shadow';
+        delete config.cityScores;
+      }
+    }
 
     const slotLabel = planned.slot === "asia" ? "每日 04:00" :
       planned.slot === "emea" ? "每日 12:00" : "每日 20:00";
@@ -286,7 +382,7 @@ export async function ensureDailyRotation(now = Date.now()) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "每日換區失敗";
     await db.prepare(`UPDATE scan_rotation_runs SET status='failed', message=?, updated_at=?
-      WHERE schedule_date=?`).bind(message.slice(0, 800), Date.now(), planned.scheduleDate).run();
+      WHERE schedule_date=?`).bind(message.slice(0, 800), Date.now(), window.scheduleDate).run();
     throw error;
   }
 }
