@@ -4,7 +4,7 @@ import { ensureDailyRotation } from "./rotation";
 import { materializeTargets } from "./targets";
 import { canRollScanCycle, rollScanCycle } from "./target-history.mjs";
 import { buildScanPlan, normalizeScanConfig, COUNTRY_PACK_CATALOG } from "./scan-plans";
-import { rotationSlots, ROTATION_SLOTS, qualifiedForSlot } from "./fleet-policy.mjs";
+import { currentPowerHold, deferRegularClaim, rotationSlots, ROTATION_SLOTS, qualifiedForSlot } from "./fleet-policy.mjs";
 import { ROTATION_DAYS, rotationWindow } from "./rotation-plan.mjs";
 import { classifyScanOutcome, SCAN_OUTCOME_LABELS } from "./scan-outcomes.mjs";
 import {
@@ -412,8 +412,11 @@ export async function claimTask(agent: ScanAgentRow): Promise<ClaimedTask | null
     await touchAgent(agent.id);
     return null;
   }
-  agent = await db.prepare("SELECT * FROM scan_agents WHERE id=? AND enabled=1")
-    .bind(agent.id).first<ScanAgentRow>() ?? agent;
+  const fresh = await db.prepare(`SELECT a.*, ${currentPowerHold} AS power_hold
+    FROM scan_agents a WHERE a.id=? AND a.enabled=1`)
+    .bind(agent.id).first<ScanAgentRow & { power_hold: number }>();
+  if (!fresh) return null;
+  agent = fresh;
   if (!agent.enabled || agent.paused ||
       !qualifiedForSlot(agent.capabilities_json, rotationWindow().slot)) {
     // 此 Agent 被後台暫停：保持在線（touch）但不派工。
@@ -439,6 +442,10 @@ export async function claimTask(agent: ScanAgentRow): Promise<ClaimedTask | null
   let target = existing ?? null;
   let leaseToken = target?.lease_token ?? "";
   if (!target) {
+    if (fresh.power_hold) {
+      await touchAgent(agent.id);
+      return null;
+    }
     for (let attempt = 0; attempt < 4 && !target; attempt += 1) {
       // Prefer the Agent's assigned country packs.  If a route/tag drift
       // leaves it with no matching point, fall back to any unleased regular
@@ -447,12 +454,21 @@ export async function claimTask(agent: ScanAgentRow): Promise<ClaimedTask | null
       const candidate = await candidateTarget(job, agent) ??
         await candidateTarget(job, agent, true);
       if (!candidate) break;
+      if (await deferRegularClaim(db, agent, job, rotation, candidate, now)) {
+        await touchAgent(agent.id);
+        return null;
+      }
       leaseToken = randomHex(18);
       const claimed = await db.prepare(`UPDATE scan_targets SET
           status='leased', lease_agent_id=?, lease_token=?, leased_at=?, lease_expires_at=?,
           attempts=attempts+1, updated_at=?
-        WHERE id=? AND status='queued'`)
-        .bind(agent.id, leaseToken, now, now + LEASE_MS, now, candidate.id).run();
+        WHERE id=? AND status='queued'
+          AND EXISTS (SELECT 1 FROM scan_agents a WHERE a.id=? AND a.enabled=1 AND a.paused=0
+            AND a.capabilities_json=? AND NOT ${currentPowerHold})
+          AND NOT EXISTS (SELECT 1 FROM scan_targets other WHERE other.lease_agent_id=?
+            AND other.status='leased' AND other.job_id=? AND other.lease_expires_at>?)`)
+        .bind(agent.id, leaseToken, now, now + LEASE_MS, now, candidate.id,
+          agent.id, agent.capabilities_json, agent.id, job.id, now).run();
       if (claimed.meta.changes) {
         target = { ...candidate, status: "leased", lease_agent_id: agent.id,
           lease_token: leaseToken, leased_at: now, lease_expires_at: now + LEASE_MS };

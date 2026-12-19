@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {Script} from 'node:vm';
 import ts from 'typescript';
 import {MAX_PARALLEL_DISPATCHES} from '../lib/dispatch-coordination.mjs';
-import {qualifiedForSlot} from '../lib/fleet-policy.mjs';
+import {currentPowerHold,qualifiedForSlot} from '../lib/fleet-policy.mjs';
 
 test('worker discovery is authenticated, read-only, excludes protection and incompatible route, exposes safe fields',async()=>{
  const source=readFileSync(new URL('../app/api/controller/verification-workers/route.ts',import.meta.url),'utf8');
@@ -25,7 +25,7 @@ test('worker discovery is authenticated, read-only, excludes protection and inco
    if(name.endsWith('/cloud'))return {controllerAuthorized:()=>authorized,ensureSchema:async()=>{},runtime:()=>({DB:db}),noStoreJson:(v,s=200)=>Response.json(v,{status:s})};
    if(name.endsWith('/scans'))return {activeJob:async()=>({id:1,status:jobStatus})};
    if(name.endsWith('/metrics'))return {agentHealth:r=>({status:r.mockHealth,compatibility:{status:r.id==='unknown-version'?'unknown':'compatible'}})};
-   if(name.endsWith('/fleet-policy.mjs'))return {qualifiedForSlot};
+   if(name.endsWith('/fleet-policy.mjs'))return {currentPowerHold,qualifiedForSlot};
    if(name.endsWith('/dispatch-coordination.mjs'))return {MAX_PARALLEL_DISPATCHES};
    if(name.endsWith('/rotation-plan.mjs'))return {rotationWindow:()=>({slot:'asia'})};
    throw new Error('unexpected import');

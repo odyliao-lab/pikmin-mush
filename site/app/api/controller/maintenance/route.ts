@@ -5,6 +5,7 @@ import {
 } from "../../../../lib/cloud";
 import {readHistoryRetention,runHistoryRetention} from '../../../../lib/history-retention.mjs';
 import {pendingUploadState} from '../../../../lib/upload-pending.mjs';
+import {currentPowerHold} from '../../../../lib/fleet-policy.mjs';
 
 const UPLOAD_STALE_MS = 2 * 60 * 60 * 1000;
 const MAINTENANCE_STALE_SECONDS = 30 * 60;
@@ -18,7 +19,7 @@ async function snapshot() {
   const agents = await runtime().DB.prepare(`SELECT id, display_name, enabled, paused,
       last_seen, last_data_at, current_job_id, current_target_id, created_at,
       COALESCE((SELECT verification_kind FROM scan_targets t WHERE t.id=a.current_target_id),'') AS verification_kind,
-      EXISTS(SELECT 1 FROM agent_power_pauses p WHERE p.agent_id=a.id AND p.resumed_at IS NULL) AS power_hold
+      ${currentPowerHold} AS power_hold
     FROM scan_agents a ORDER BY id`).all<{
     id: string; display_name: string; enabled: number; paused: number;
     last_seen: number; last_data_at: number; created_at: number; current_job_id: number | null;
