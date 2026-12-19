@@ -240,12 +240,43 @@ power_guard_check() {
   return 0
 }
 
+# Only the cooling heartbeat can volunteer a drained lease. The server matches
+# this episode to its open power event and decides if this is the last point.
+# Missing evidence keeps the original renewal path, including after a restart.
+power_guard_handoff() {
+  [ "${PG_STATE:-}" = cooling ] && [ "${PG_VALID:-0}" = 1 ] || return 0
+  [ "$PG_HOLD_AT" -ge 0 ] && [ $((PG_NOW - PG_HOLD_AT)) -ge 300 ] || return 0
+  case "$PG_REASON" in thermal-severe|battery-hot) ;; *) return 0 ;; esac
+  [ -n "${SCAN_JOB_ID:-}" ] && [ -n "${SCAN_TARGET_ID:-}" ] && [ -n "${SCAN_LEASE:-}" ] || return 0
+  [ "$SCAN_JOB_ID" = "${JOB_ID:-}" ] && [ "$SCAN_TARGET_ID" = "${TASK_TARGET_ID:-}" ] &&
+    [ "$SCAN_LEASE" = "${TASK_LEASE:-}" ] || return 0
+  [ -n "${PG_CLAIM_BASE:-}" ] && [ "$PG_CLAIM_BASE" = "${OFFSET:-}" ] &&
+    [ -n "${OFFSET_FILE:-}" ] || return 0
+  [ -f "$PG_HOLD_FILE" ] && [ -f "$PG_EVENT_ACTIVE" ] || return 0
+  read -r PG_START PG_ORIGIN <"$PG_EVENT_ACTIVE" || return 0
+  case "$PG_START" in ''|*[!0-9]*) return 0 ;; esac
+  [ "${#PG_START}" -eq 10 ] || return 0
+  case "$PG_ORIGIN" in thermal-severe|battery-hot) ;; *) return 0 ;; esac
+  [ -n "${MODDIR:-}" ] && [ -n "${PKG:-}" ] && [ -n "${SCAN_PENDING:-}" ] && [ -n "${PAUSE_FILE:-}" ] || return 0
+  # upload.chunk may be the last successfully sent chunk. Its temporary
+  # replacement and unpublished receipt/cursor files indicate incomplete work.
+  for PG_BLOCKER in "$SCAN_PENDING" "$PAUSE_FILE" "$MODDIR/power.cool-request" "$MODDIR/disable" "$MODDIR/remove" \
+    "$MODDIR/upload.pending" "$MODDIR/upload.preparing" "$OFFSET_FILE.new" "$MODDIR/upload.source.new" \
+    "$MODDIR/upload.stream.new" "$MODDIR/upload.chunk.complete"; do
+    [ ! -e "$PG_BLOCKER" ] && [ ! -L "$PG_BLOCKER" ] || return 0
+  done
+  PG_STOPPED=0
+  PG_PIDS="$(pidof "$PKG" 2>&1)" || PG_STOPPED=$?
+  [ "$PG_STOPPED" = 1 ] && [ -z "$PG_PIDS" ] || return 0
+  [ "$(pending_upload_bytes)" = 0 ] || return 0
+  printf 'pause-%s' "$PG_START"
+}
+
 power_guard_heartbeat() {
   [ "${POWER_GUARD_ENABLED:-0}" = 1 ] && [ "$PG_STATE" = cooling ] || return 0
   [ $((PG_NOW - PG_LAST_HEARTBEAT)) -ge 30 ] || return 0
   PG_LAST_HEARTBEAT="$PG_NOW"
-  # Keep the current target's lease, not a success/failure ACK. The next normal
-  # claim resumes it or follows a newer cloud plan if it was cancelled/reassigned.
-  PG_CONTROL="$(scan_control)"
+  # A handoff is neither a success nor a failed ACK. Never clear the heat hold.
+  PG_CONTROL="$(scan_control "$(power_guard_handoff)")"
   if [ "$PG_CONTROL" = stop ]; then SCAN_JOB_ID="" SCAN_TARGET_ID="" SCAN_LEASE=""; fi
 }

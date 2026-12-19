@@ -42,6 +42,7 @@ file_size() { echo 100; }
 useful_line_count() { echo 2; }
 scan_snapshot() { echo "100 2"; }
 OFFSET=100
+pending_upload_bytes() { printf '%s' "${TEST_PENDING:-0}"; }
 game_keyevent() { return 0; }
 game_tap() { return 0; }
 sleep() { return 0; }
@@ -54,12 +55,14 @@ PG_BLOCK=0
 # Exercise the bounded third-empty-refresh fallback.
 REFRESH_FAILURE_STREAK=2
 execute_scan_task 42 100 0 20 1.1 2.2 0 0 0 1 lease country city || true
+test "$PG_CLAIM_BASE" = 100
 test ! -e "$TMP/acks"
 test ! -e "$SCAN_PENDING"
 
 PG_BLOCK=0
 ensure_game_running() { PG_BLOCK=1; return 2; }
-execute_scan_task 42 100 0 20 1.1 2.2 0 0 0 1 lease country city || true
+TEST_PENDING=9 execute_scan_task 42 100 0 20 1.1 2.2 0 0 0 1 lease country city || true
+test -z "$PG_CLAIM_BASE" # Never carry a clean baseline into another claim.
 test ! -e "$TMP/acks"
 
 # Unblocked point still completes through the existing ACK/pending path.
