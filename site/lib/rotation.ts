@@ -1,5 +1,5 @@
 import {capacity, effortSql, cityScores, yieldSql} from "./adaptive.mjs";
-import { sameRoster } from "./fleet-policy.mjs";
+import { latestPowerEpisode, sameRoster } from "./fleet-policy.mjs";
 import { ensureSchema, runtime } from "./cloud";
 import {
   buildScanPlan, COUNTRY_PACK_CATALOG, normalizeScanConfig, type ScanConfig,
@@ -15,10 +15,25 @@ const LOCK_STALE_MS = 5 * 60_000;
 // healthy phone spends more than five minutes between polls.
 type RotationAgent = { id: string; enabled: number; paused: number; last_seen: number; capabilities_json: string };
 
-async function eligibleAgents(now: number): Promise<RotationAgent[]> {
-  const rows = await runtime().DB.prepare(`SELECT id, enabled, paused, last_seen, capabilities_json
-    FROM scan_agents WHERE enabled=1 AND paused=0 ORDER BY id`).all<RotationAgent>();
-  return rotationEligibleAgents(rows.results, rotationWindow(now).slot, now);
+async function eligibleAgents(now: number, automatic = false): Promise<RotationAgent[]> {
+  // Ignore brief holds for routing. After five minutes move only the queued
+  // preferences; wait two minutes after resume before another roster change.
+  // The (agent_id, paused_at) index bounds both latest-episode lookups.
+  const grace = 5 * 60_000;
+  const rows = await runtime().DB.prepare(`SELECT id, enabled, paused, last_seen, capabilities_json,
+    EXISTS (
+      SELECT 1 FROM agent_power_pauses p WHERE ${latestPowerEpisode}
+        AND ((p.resumed_at IS NULL AND p.paused_at<=?)
+          OR (p.resumed_at>? AND p.resumed_at-p.paused_at>=?))
+    ) AS cooling
+    FROM scan_agents a WHERE enabled=1 AND paused=0 ORDER BY id`)
+    .bind(now - grace, now - 120_000, grace).all<RotationAgent & { cooling: number }>();
+  const eligible = rotationEligibleAgents(rows.results, rotationWindow(now).slot, now);
+  if (!automatic) return eligible;
+  const available = eligible.filter((agent: RotationAgent & { cooling: number }) => !agent.cooling);
+  // Never replace a complete route with an empty one. New leases are still
+  // gated by the live power hold; a resumed sole member can work immediately.
+  return available.length ? available : eligible;
 }
 
 type RotationSettingRow = {
@@ -213,7 +228,7 @@ export async function ensureDailyRotation(now = Date.now()) {
     .first<RotationSettingRow>();
   if (!setting?.enabled) return null;
 
-  const agents = await eligibleAgents(now);
+  const agents = await eligibleAgents(now, true);
   if (!agents.length) return null;
 
   // Notification verification is time-sensitive and must finish before the
@@ -252,15 +267,16 @@ export async function ensureDailyRotation(now = Date.now()) {
     if (operatorJob) return existing;
 
     const existingPlan = JSON.parse(existing.assignments_json) as BalancedRotation["assignments"];
-    if (existingPlan.length && existingPlan.every(route=>route.id.endsWith(REGION_PLAN_REVISION) ||
-      route.id.endsWith(REGION_PLAN_REVISION+'-manual'))) {
+    if (existingPlan.some(route => route.id.endsWith(REGION_PLAN_REVISION + '-manual'))) return existing;
+    if (existingPlan.length && existingPlan.every(route=>route.id.endsWith(REGION_PLAN_REVISION))) {
       const ids = agents.map(a=>a.id);
       if (sameRoster(existingPlan, ids) || !existing.job_id) return existing;
       // The live queue is authoritative. Change preferences only, never a lease,
       // cycle, completed point, or an operator job. Late joins can borrow work.
       const remaining = await db.prepare(`SELECT country, COUNT(*) AS n FROM scan_targets
-        WHERE job_id=? AND status='queued' AND verification_kind='' GROUP BY country`)
-        .bind(existing.job_id).all<{country:string;n:number}>();
+        WHERE job_id=? AND cycle=(SELECT cycle FROM scan_jobs WHERE id=?)
+          AND status='queued' AND verification_kind='' AND required_agent_id='' GROUP BY country`)
+        .bind(existing.job_id, existing.job_id).all<{country:string;n:number}>();
       if (!remaining.results.length) return existing;
       const counts = new Map(remaining.results.map((row:{country:string;n:number})=>[row.country,row.n]));
       const loads = Object.fromEntries(COUNTRY_PACK_CATALOG.map(p=>[p.id,counts.get(p.name)??0.001]));

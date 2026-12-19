@@ -743,6 +743,7 @@ scan_control() {
       -H "X-Agent-Version: $AGENT_VERSION" \
       -H "X-Game-Version: $GAME_VERSION" \
       -H "X-Module-Version: $MODULE_VERSION" \
+      -H "X-Agent-Cooling-Handoff: ${1:-}" \
       "$SERVER_URL/api/agent/v2/control?job_id=$SCAN_JOB_ID&target_id=$SCAN_TARGET_ID&lease=$SCAN_LEASE" \
       2>/dev/null
     return
@@ -754,6 +755,7 @@ scan_control() {
     -H "X-Agent-Version: $AGENT_VERSION" \
     -H "X-Game-Version: $GAME_VERSION" \
     -H "X-Module-Version: $MODULE_VERSION" \
+    -H "X-Agent-Cooling-Handoff: ${1:-}" \
     "$SERVER_URL/api/agent/v2/control?job_id=$SCAN_JOB_ID&target_id=$SCAN_TARGET_ID&lease=$SCAN_LEASE" \
     2>/dev/null
 }
@@ -1073,6 +1075,10 @@ execute_scan_task() {
   SCAN_JOB_ID="$JOB_ID"
   SCAN_TARGET_ID="$TASK_TARGET_ID"
   SCAN_LEASE="$TASK_LEASE"
+  PG_CLAIM_BASE=""
+  if [ "${POWER_GUARD_ENABLED:-0}" = 1 ] && [ "$(pending_upload_bytes)" = 0 ]; then
+    PG_CLAIM_BASE="$OFFSET"
+  fi
   TASK_STARTED_AT="$(date +%s)"
   DIAG_UPLOAD_FAILURES=0
   DIAG_RESTARTS=0

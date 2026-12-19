@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {Script} from 'node:vm';
 import ts from 'typescript';
 import {pendingUploadState} from '../lib/upload-pending.mjs';
+import {currentPowerHold} from '../lib/fleet-policy.mjs';
 
 const NOW = 1_800_000_000_000;
 const code = ts.transpileModule(readFileSync(new URL('../app/api/controller/maintenance/route.ts', import.meta.url), 'utf8'),
@@ -31,6 +32,7 @@ function routeFixture(options = {}) {
         readHistoryRetention: async () => history,
       };
       if (path.endsWith('/upload-pending.mjs')) return {pendingUploadState};
+      if (path.endsWith('/fleet-policy.mjs')) return {currentPowerHold};
       if (path.endsWith('/cloud')) return {
         maintenanceAuthorized: () => options.authorized !== false, controllerAuthorized: () => false,
         ensureSchema: async () => { fail('schema'); }, runtime: () => ({DB: db}),

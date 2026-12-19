@@ -4,7 +4,7 @@ import { ensureDailyRotation } from "./rotation";
 import { materializeTargets } from "./targets";
 import { canRollScanCycle, rollScanCycle } from "./target-history.mjs";
 import { buildScanPlan, normalizeScanConfig, COUNTRY_PACK_CATALOG } from "./scan-plans";
-import { rotationSlots, ROTATION_SLOTS, qualifiedForSlot } from "./fleet-policy.mjs";
+import { currentPowerHold, deferRegularClaim, rotationSlots, ROTATION_SLOTS, qualifiedForSlot } from "./fleet-policy.mjs";
 import { ROTATION_DAYS, rotationWindow } from "./rotation-plan.mjs";
 import { classifyScanOutcome, SCAN_OUTCOME_LABELS } from "./scan-outcomes.mjs";
 import {
@@ -144,11 +144,13 @@ export function agentRequestVersions(request: Request) {
     .trim().replace(/[^a-zA-Z0-9._+-]/g, "").slice(0, 40);
   const pending = request.headers.get("x-agent-pending-bytes") ?? "";
   const pendingBytes = /^\d{1,15}$/.test(pending) && Number.isSafeInteger(Number(pending)) ? Number(pending) : undefined;
+  const episode = request.headers.get("x-agent-cooling-handoff") ?? "";
   return {
     version: clean("x-agent-version"),
     gameVersion: clean("x-game-version"),
     moduleVersion: clean("x-module-version"),
     pendingBytes,
+    coolingHandoff: pendingBytes === 0 && /^pause-\d{10}$/.test(episode) ? episode : undefined,
   };
 }
 
@@ -167,6 +169,9 @@ export async function touchAgent(
 ) {
   const db = runtime().DB;
   const now = Date.now();
+  // A renewal may be in flight while the owner returns a drained lease. Do
+  // not resurrect its upload attribution after the assignment was cleared.
+  const renewing = values.jobId != null && values.targetId != null;
   await db.prepare(`UPDATE scan_agents SET
       last_seen=?,
       current_lat=COALESCE(?, current_lat),
@@ -180,7 +185,8 @@ export async function touchAgent(
     WHERE id=? AND (last_seen<? OR ?=1 OR ?=1
       OR (?<>'' AND agent_version<>?)
       OR (?<>'' AND game_version<>?)
-      OR (?<>'' AND module_version<>?))`)
+      OR (?<>'' AND module_version<>?))
+      ${renewing ? "AND current_job_id=? AND current_target_id=?" : ""}`)
     .bind(now, values.lat ?? null, values.lng ?? null,
       values.jobId !== undefined ? 1 : 0, values.jobId ?? null,
       values.targetId !== undefined ? 1 : 0, values.targetId ?? null,
@@ -191,7 +197,8 @@ export async function touchAgent(
       values.targetId !== undefined ? 1 : 0,
       values.version ?? "", values.version ?? "",
       values.gameVersion ?? "", values.gameVersion ?? "",
-      values.moduleVersion ?? "", values.moduleVersion ?? "")
+      values.moduleVersion ?? "", values.moduleVersion ?? "",
+      ...(renewing ? [values.jobId, values.targetId] : []))
     .run();
   await recordAgentEvent({
     agentId, type: "heartbeat", at: now, throttleMs: HEARTBEAT_SAMPLE_MS,
@@ -209,12 +216,13 @@ function parseTags(row: ScanAgentRow) {
   }
 }
 
-async function writeScannerStatus(
+function prepareScannerStatus(
   job: ScanJobRow,
   target: ScanTargetRow,
   message: string,
   running: boolean,
   newRows = 0,
+  guard: {sql: string, params: (string | number)[]} = {sql: "", params: []},
 ) {
   const now = Date.now();
   const status = {
@@ -233,9 +241,9 @@ async function writeScannerStatus(
     cycle: Number(job.cycle) + 1,
     source: "agent-fleet-v2",
   };
-  await runtime().DB.prepare(
-    "UPDATE scanner_status SET status_json=?, updated_at=? WHERE id=1",
-  ).bind(JSON.stringify(status), Math.floor(now / 1000)).run();
+  return runtime().DB.prepare(
+    `UPDATE scanner_status SET status_json=?, updated_at=? WHERE id=1 ${guard.sql}`,
+  ).bind(JSON.stringify(status), Math.floor(now / 1000), ...guard.params);
 }
 
 async function ensureJobTargets(job: ScanJobRow) {
@@ -281,16 +289,30 @@ async function ensureJobTargets(job: ScanJobRow) {
 
 async function releaseExpiredLeases(jobId: number, now: number) {
   const db = runtime().DB;
-  const expired = await db.prepare(`SELECT id, lease_agent_id FROM scan_targets
-    WHERE job_id=? AND status='leased' AND lease_expires_at<? LIMIT 100`)
-    .bind(jobId, now).all<{ id: number; lease_agent_id: string }>();
-  if (!expired.results.length) return;
-  await db.batch(expired.results.map((target) =>
-    db.prepare(`UPDATE scan_targets SET status='queued', lease_agent_id='',
-      lease_token='', lease_expires_at=0, updated_at=?
-      WHERE id=? AND status='leased' AND lease_expires_at<?`)
-      .bind(now, target.id, now)));
-  for (const target of expired.results) {
+  type ExpiredLease = Pick<ScanTargetRow, "id" | "lease_agent_id" | "lease_token" | "lease_expires_at">;
+  const expired = await db.prepare(`SELECT id, lease_agent_id, lease_token, lease_expires_at FROM scan_targets
+    WHERE job_id=? AND status='leased' AND lease_expires_at<? LIMIT 50`)
+    .bind(jobId, now).all<ExpiredLease>();
+  const candidates: ExpiredLease[] = expired.results;
+  if (!candidates.length) return;
+  // An ACK, renewal or a different claim can win between SELECT and batch.
+  // Clear the original upload pointer and release only that exact lease.
+  const match = `id=? AND job_id=? AND status='leased' AND lease_agent_id=?
+    AND lease_token=? AND lease_expires_at=? AND lease_expires_at<?`;
+  const updates = await db.batch(candidates.flatMap(target => {
+    const args = [target.id, jobId, target.lease_agent_id, target.lease_token, target.lease_expires_at, now];
+    return [
+      db.prepare(`UPDATE scan_agents SET current_job_id=NULL, current_target_id=NULL, updated_at=?
+        WHERE id=? AND current_job_id=? AND current_target_id=?
+          AND EXISTS (SELECT 1 FROM scan_targets WHERE ${match})`)
+        .bind(now, target.lease_agent_id, jobId, target.id, ...args),
+      db.prepare(`UPDATE scan_targets SET status='queued', lease_agent_id='',
+        lease_token='', lease_expires_at=0, updated_at=? WHERE ${match}`)
+        .bind(now, ...args),
+    ];
+  }));
+  const released = candidates.filter((_, i) => updates[2 * i + 1].meta.changes);
+  for (const target of released) {
     if (target.lease_agent_id) {
       await recordAgentEvent({
         agentId: target.lease_agent_id, type: "lease_expired", at: now,
@@ -298,7 +320,7 @@ async function releaseExpiredLeases(jobId: number, now: number) {
       });
     }
   }
-  for (const target of expired.results.slice(0, 8)) {
+  for (const target of released.slice(0, 8)) {
     await appendScanLog(jobId, "warn",
       `Agent ${target.lease_agent_id || "unknown"} 租約逾時，掃描點已重新排隊`);
   }
@@ -390,8 +412,11 @@ export async function claimTask(agent: ScanAgentRow): Promise<ClaimedTask | null
     await touchAgent(agent.id);
     return null;
   }
-  agent = await db.prepare("SELECT * FROM scan_agents WHERE id=? AND enabled=1")
-    .bind(agent.id).first<ScanAgentRow>() ?? agent;
+  const fresh = await db.prepare(`SELECT a.*, ${currentPowerHold} AS power_hold
+    FROM scan_agents a WHERE a.id=? AND a.enabled=1`)
+    .bind(agent.id).first<ScanAgentRow & { power_hold: number }>();
+  if (!fresh) return null;
+  agent = fresh;
   if (!agent.enabled || agent.paused ||
       !qualifiedForSlot(agent.capabilities_json, rotationWindow().slot)) {
     // 此 Agent 被後台暫停：保持在線（touch）但不派工。
@@ -417,6 +442,10 @@ export async function claimTask(agent: ScanAgentRow): Promise<ClaimedTask | null
   let target = existing ?? null;
   let leaseToken = target?.lease_token ?? "";
   if (!target) {
+    if (fresh.power_hold) {
+      await touchAgent(agent.id);
+      return null;
+    }
     for (let attempt = 0; attempt < 4 && !target; attempt += 1) {
       // Prefer the Agent's assigned country packs.  If a route/tag drift
       // leaves it with no matching point, fall back to any unleased regular
@@ -425,12 +454,21 @@ export async function claimTask(agent: ScanAgentRow): Promise<ClaimedTask | null
       const candidate = await candidateTarget(job, agent) ??
         await candidateTarget(job, agent, true);
       if (!candidate) break;
+      if (await deferRegularClaim(db, agent, job, rotation, candidate, now)) {
+        await touchAgent(agent.id);
+        return null;
+      }
       leaseToken = randomHex(18);
       const claimed = await db.prepare(`UPDATE scan_targets SET
           status='leased', lease_agent_id=?, lease_token=?, leased_at=?, lease_expires_at=?,
           attempts=attempts+1, updated_at=?
-        WHERE id=? AND status='queued'`)
-        .bind(agent.id, leaseToken, now, now + LEASE_MS, now, candidate.id).run();
+        WHERE id=? AND status='queued'
+          AND EXISTS (SELECT 1 FROM scan_agents a WHERE a.id=? AND a.enabled=1 AND a.paused=0
+            AND a.capabilities_json=? AND NOT ${currentPowerHold})
+          AND NOT EXISTS (SELECT 1 FROM scan_targets other WHERE other.lease_agent_id=?
+            AND other.status='leased' AND other.job_id=? AND other.lease_expires_at>?)`)
+        .bind(agent.id, leaseToken, now, now + LEASE_MS, now, candidate.id,
+          agent.id, agent.capabilities_json, agent.id, job.id, now).run();
       if (claimed.meta.changes) {
         target = { ...candidate, status: "leased", lease_agent_id: agent.id,
           lease_token: leaseToken, leased_at: now, lease_expires_at: now + LEASE_MS };
@@ -452,21 +490,32 @@ export async function claimTask(agent: ScanAgentRow): Promise<ClaimedTask | null
   // delay while leasing: it silently overrides the admin's selected value and
   // makes inter-city/continental assignments wait up to 120 seconds again.
   const cooldownS = Number(target.base_cooldown_s);
-  await db.batch([
+  // Reading an existing lease is not ownership. A concurrent handoff, expiry,
+  // pause or rotation must win over this poll, including its scanner status.
+  const claimAt = Date.now();
+  const message = `${agent.display_name} 前往 ${target.country ? `${target.country}-` : ""}${target.city}`;
+  const guard = {
+    sql: `AND EXISTS (SELECT 1 FROM scan_targets t
+      JOIN scan_jobs j ON j.id=t.job_id JOIN scan_agents a ON a.id=t.lease_agent_id
+      WHERE t.id=? AND t.job_id=? AND t.lease_agent_id=? AND t.lease_token=?
+        AND t.status='leased' AND t.lease_expires_at>? AND t.cycle=? AND j.cycle=t.cycle
+        AND j.status IN ('queued','running') AND a.enabled=1 AND a.paused=0
+        AND a.capabilities_json=?)`,
+    params: [target.id, job.id, agent.id, leaseToken, claimAt, job.cycle, agent.capabilities_json],
+  };
+  const [assignedJob, assignedAgent] = await db.batch([
     db.prepare(`UPDATE scan_jobs SET status='running',
       started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END,
       current_country=?, current_city=?, current_lat=?, current_lng=?,
-      message=?, updated_at=? WHERE id=?`)
-      .bind(now, target.country, target.city, target.lat, target.lng,
-        `${agent.display_name} 前往 ${target.country ? `${target.country}-` : ""}${target.city}`,
-        now, job.id),
+      message=?, updated_at=? WHERE id=? ${guard.sql}`)
+      .bind(claimAt, target.country, target.city, target.lat, target.lng,
+        message, claimAt, job.id, ...guard.params),
     db.prepare(`UPDATE scan_agents SET last_seen=?, current_job_id=?,
-      current_target_id=?, updated_at=? WHERE id=?`)
-      .bind(now, job.id, target.id, now, agent.id),
+      current_target_id=?, updated_at=? WHERE id=? ${guard.sql}`)
+      .bind(claimAt, job.id, target.id, claimAt, agent.id, ...guard.params),
+    prepareScannerStatus(job, target, message, true, 0, guard),
   ]);
-  await writeScannerStatus(job, target,
-    `${agent.display_name} 前往 ${target.country ? `${target.country}-` : ""}${target.city}`,
-    true);
+  if (!assignedJob.meta.changes || !assignedAgent.meta.changes) return null;
   return {
     job,
     target,
@@ -477,15 +526,74 @@ export async function claimTask(agent: ScanAgentRow): Promise<ClaimedTask | null
   };
 }
 
+// This is a voluntary return from the sole writer, never a timeout inferred
+// from an old heartbeat. Only the running scheduled loop's last ordinary
+// point can move. Normal assignment still enforces capability and health.
+async function returnCoolingTail(
+  agentId: string, jobId: number, targetId: number, leaseToken: string,
+  episode: string, now: number,
+) {
+  const db = runtime().DB;
+  const [released] = await db.batch([
+    db.prepare(`UPDATE scan_targets SET status='queued', lease_agent_id='',
+        lease_token='', lease_expires_at=0, updated_at=?1
+      WHERE id=?2 AND job_id=?3 AND lease_agent_id=?4 AND lease_token=?5
+        AND status='leased' AND lease_expires_at>?1 AND leased_at>0
+        AND priority=0 AND required_agent_id='' AND verification_kind=''
+        AND verification_batch='' AND verification_mushroom_id=''
+        AND captured_rows=0 AND captured_bytes=0
+        AND EXISTS (SELECT 1 FROM scan_jobs j JOIN scan_rotation_runs r ON r.job_id=j.id
+          WHERE j.id=?3 AND j.status='running' AND j.loop=1 AND j.cycle=scan_targets.cycle
+            AND j.current_index=j.total_points-1 AND r.status='completed'
+            AND r.schedule_date=?6 AND r.assignments_json NOT LIKE '%-manual"%')
+        AND EXISTS (SELECT 1 FROM scan_rotation_settings WHERE id=1 AND enabled=1)
+        AND EXISTS (SELECT 1 FROM scan_agents a WHERE a.id=?4
+          AND a.enabled=1 AND a.paused=0 AND a.partial_text=''
+          AND a.current_job_id=?3 AND a.current_target_id=?2)
+        AND EXISTS (SELECT 1 FROM agent_power_pauses p
+          WHERE p.key=?7 AND p.agent_id=?4 AND p.resumed_at IS NULL
+            AND p.reason IN ('thermal-severe','battery-hot')
+            AND p.paused_at=?8 AND p.paused_at BETWEEN scan_targets.leased_at-1000 AND ?1-300000
+            AND p.received_at BETWEEN ?1-90000 AND ?1
+            AND NOT EXISTS (SELECT 1 FROM agent_power_pauses later
+              WHERE later.agent_id=p.agent_id AND later.paused_at>p.paused_at))
+        AND NOT EXISTS (SELECT 1 FROM scan_agent_events e WHERE e.agent_id=?4
+          AND e.event_type='upload' AND e.at>=scan_targets.leased_at)
+        AND NOT EXISTS (SELECT 1 FROM scan_targets t WHERE t.job_id=?3 AND t.id<>?2
+          AND (t.status='leased' OR (t.status='queued'
+            AND (t.cycle>=scan_targets.cycle OR t.verification_kind<>''))))
+        AND NOT EXISTS (SELECT 1 FROM controller_dispatches WHERE state='active')
+        AND NOT EXISTS (SELECT 1 FROM scan_targets t WHERE t.verification_kind<>''
+          AND t.status IN ('queued','leased'))`)
+      .bind(now, targetId, jobId, agentId, leaseToken, rotationWindow(now).scheduleDate,
+        `${agentId}:${episode}`, Number(episode.slice(6)) * 1000),
+    // Clear the legacy upload pointer in the same transaction as the token.
+    db.prepare(`UPDATE scan_agents SET current_job_id=NULL, current_target_id=NULL, updated_at=?
+      WHERE id=? AND current_job_id=? AND current_target_id=?
+        AND EXISTS (SELECT 1 FROM scan_targets WHERE id=? AND job_id=? AND status='queued' AND updated_at=?)`)
+      .bind(now, agentId, jobId, targetId, targetId, jobId, now),
+  ]);
+  if (!released.meta.changes) return false;
+  await appendScanLog(jobId, "info", `Agent ${agentId} 降溫中，最後一個普通掃描點 #${targetId} 已交回佇列`);
+  return true;
+}
+
 export async function renewLease(
   agentId: string,
   jobId: number,
   targetId: number,
   leaseToken: string,
-  versions: ReturnType<typeof agentRequestVersions> = { version: "", gameVersion: "", moduleVersion: "", pendingBytes: undefined },
+  versions: ReturnType<typeof agentRequestVersions> = {
+    version: "", gameVersion: "", moduleVersion: "", pendingBytes: undefined, coolingHandoff: undefined,
+  },
 ) {
   const db = runtime().DB;
   const now = Date.now();
+  if (versions.coolingHandoff && versions.pendingBytes === 0 &&
+      await returnCoolingTail(agentId, jobId, targetId, leaseToken, versions.coolingHandoff, now)) {
+    await touchAgent(agentId, versions);
+    return false; // /control returns "stop" for this lease; no ACK or progress increment.
+  }
   const result = await db.prepare(`UPDATE scan_targets SET lease_expires_at=?, updated_at=?
     WHERE id=? AND job_id=? AND status='leased' AND lease_agent_id=? AND lease_token=?`)
     .bind(now + LEASE_MS, now, targetId, jobId, agentId, leaseToken).run();
@@ -550,7 +658,8 @@ export async function completeTask(
   const target = await db.prepare(`SELECT * FROM scan_targets WHERE
     id=? AND job_id=?`).bind(input.targetId, input.jobId).first<ScanTargetRow>();
   if (!target) return "missing" as const;
-  if (target.status === "completed") return "duplicate" as const;
+  if (target.status === "completed")
+    return target.completed_agent_id === agent.id ? "duplicate" as const : "stale" as const;
   if (target.status !== "leased" || target.lease_agent_id !== agent.id ||
       !safeEqual(target.lease_token, input.leaseToken)) return "stale" as const;
   const job = await db.prepare("SELECT * FROM scan_jobs WHERE id=?")
@@ -637,8 +746,8 @@ export async function completeTask(
     await finishJobIfDone(refreshed);
     const latest = await db.prepare("SELECT * FROM scan_jobs WHERE id=?")
       .bind(job.id).first<ScanJobRow>() ?? refreshed;
-    await writeScannerStatus(latest, target, message,
-      ["queued", "running"].includes(latest.status), input.rows);
+    await prepareScannerStatus(latest, target, message,
+      ["queued", "running"].includes(latest.status), input.rows).run();
   }
   return status === "queued" ? "retry" as const : "ok" as const;
 }

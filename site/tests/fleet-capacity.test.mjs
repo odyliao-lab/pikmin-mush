@@ -22,6 +22,7 @@ const catalog = load('lib/scan-plans.ts',{'./adaptive.mjs':adaptive,'./land-mask
 
 function fixture(t, count=5) {
   const sql = new DatabaseSync(':memory:'); t.after(()=>sql.close());
+  sql.exec(readFileSync(new URL('../drizzle/0020_romantic_namor.sql',import.meta.url),'utf8'));
   for(const file of ['0002_left_luckman.sql','0003_fair_dragon_man.sql']) {
     // The base job schema below is intentionally scoped; the actual agent and
     // target migrations supply defaults used by the production endpoints.
@@ -57,7 +58,8 @@ function fixture(t, count=5) {
     './rotation-plan.mjs':plans,'./fleet-policy.mjs':policy});
   let sequence=0;
   const fleet=load('lib/fleet.ts',{'./cloud':cloud,'./scans':scans,'./rotation':rotation,'./targets':targets,
-    './target-history.mjs':{},'./scan-plans':catalog,'./scan-outcomes.mjs':{},'./metrics':{},
+    './target-history.mjs':{},'./scan-plans':catalog,'./scan-outcomes.mjs':{},
+    './metrics':{versionCompatibility:()=>({compatible:true}),recordAgentEvent:async()=>{}},
     './fleet-policy.mjs':policy,'./rotation-plan.mjs':plans},'\nexport {candidateTarget};');
   const auth={hashAgentToken:async token=>'hashed-'+token,issueAgentCredential:()=>({id:'new'+(++sequence),token:'fixture-independent-'+sequence})};
   const dependencies={'../../../../../lib/cloud':cloud,'../../../../../lib/fleet':auth,'../../../../../lib/fleet-policy.mjs':policy};
@@ -65,7 +67,7 @@ function fixture(t, count=5) {
   const action=load('app/api/admin/agents/action/route.ts',dependencies);
   const post=(route,body,authorized=true)=>route.POST(new Request('https://fixture.test/api',{method:'POST',
     headers:{'Content-Type':'application/json',Origin:'https://fixture.test',Authorization:authorized?'admin':'controller'},body:JSON.stringify(body)}));
-  return {sql,db,now,rotation,fleet,enroll,action,post};
+  return {sql,db,now,rotation,fleet,enroll,action,post,scans};
 }
 
 test('enrollment stages unique disabled nodes; qualification and atomic twelve-node activation gates',async t=>{
@@ -231,4 +233,93 @@ test('ordinary roster churn keeps the job, all points and in-flight ownership',a
     assert.equal(JSON.parse(after.assignments_json).length,7+enabled);
     assert.deepEqual(snapshot(),points);
   }
+});
+
+test('sustained cooling retags only queued work and waits for stable recovery', async t => {
+  const f = fixture(t, 5);
+  const first = await f.rotation.ensureDailyRotation(f.now);
+  const routes = run => JSON.parse(run.assignments_json);
+  const countries = run => [...new Set(routes(run).flatMap(r => r.countries))].sort();
+  const poll = seconds => f.rotation.ensureDailyRotation(f.now + seconds * 1000);
+  f.sql.exec(`UPDATE scan_targets SET status='leased',lease_agent_id='a1',lease_token='old'
+              WHERE id=(SELECT min(id) FROM scan_targets)`);
+  const snapshot = () => f.sql.prepare('SELECT id,status,lease_agent_id,lease_token FROM scan_targets ORDER BY id').all();
+  const before = snapshot();
+  f.sql.prepare("INSERT INTO agent_power_pauses VALUES('p','a1',?,NULL,'thermal-severe',?)").run(f.now, f.now);
+  assert.equal((await poll(299)).assignments_json, first.assignments_json);
+  f.sql.exec("INSERT INTO controller_dispatches VALUES('return','active')");
+  assert.equal(await poll(300), null);
+  assert.equal(f.sql.prepare('SELECT assignments_json FROM scan_rotation_runs').get().assignments_json, first.assignments_json);
+  f.sql.exec("UPDATE controller_dispatches SET state='closed'");
+  const rerouted = await poll(301);
+  assert.equal(rerouted.job_id, first.job_id);
+  assert.deepEqual(routes(rerouted).map(r => r.agentId).sort(), ['a0','a2','a3','a4']);
+  assert.deepEqual(countries(rerouted), countries(first));
+  assert.deepEqual(before, snapshot());
+  f.sql.prepare("INSERT INTO agent_power_pauses VALUES('p2','a1',?,?,'battery-hot',?)")
+    .run(f.now + 1000, f.now + 302_000, f.now + 302_000);
+  assert.equal((await poll(421)).assignments_json, rerouted.assignments_json);
+  const restored = await poll(422);
+  assert.equal(restored.job_id, first.job_id);
+  assert.equal(routes(restored).length, 5);
+  assert.deepEqual(countries(restored), countries(first));
+  assert.deepEqual(before, snapshot());
+});
+
+test('ordinary claim backs off a failing agent, leaves its lease alone and allows qualified fallback', async t => {
+  const { sql, scans, rotation, fleet } = fixture(t, 3);
+  sql.exec(readFileSync(new URL('../drizzle/0007_condemned_nekra.sql', import.meta.url), 'utf8'));
+  sql.exec(`ALTER TABLE scan_jobs ADD started_at INTEGER DEFAULT 0;
+    ALTER TABLE scan_jobs ADD current_country TEXT;
+    ALTER TABLE scan_jobs ADD current_city TEXT;
+    ALTER TABLE scan_jobs ADD current_lat REAL;
+    ALTER TABLE scan_jobs ADD current_lng REAL;
+    CREATE TABLE scanner_status(id INTEGER PRIMARY KEY, status_json TEXT, updated_at INTEGER);
+    INSERT INTO scan_jobs(id,status,cycle,total_points) VALUES(592,'running',1,2);
+    INSERT INTO scan_targets(id,job_id,cycle,sequence,country,city,lat,lng,created_at,updated_at,attempts)
+      VALUES(1,592,1,1,'one','city',1,1,0,0,2),(2,592,1,2,'one','city',1,2,0,0,0);
+    UPDATE scan_agents SET region_tags_json='["two"]' WHERE id='a2';`);
+  const now = Date.now();
+  const fail = (agent, age) => sql.prepare(`INSERT INTO scan_agent_events
+    (agent_id,event_type,at,job_id,target_id) VALUES(?,'target_failed',?,592,1)`).run(agent, now - age);
+  fail('a0', 20_000);
+  fail('a0', 10_000);
+  sql.prepare("INSERT INTO agent_power_pauses VALUES('p','a1',?,NULL,'thermal-severe',?)").run(now, now);
+  rotation.ensureDailyRotation = async () => ({status:'completed', job_id:592});
+  scans.activeJob = async () => sql.prepare('SELECT * FROM scan_jobs WHERE id=592').get();
+  scans.parseJobConfig = () => ({dwellS:5, hopDelayS:1});
+  const claim = id => fleet.claimTask({ id });
+  assert.equal(await claim('a0'), null);
+  assert.equal(await claim('a1'), null);
+  assert.equal(sql.prepare('SELECT attempts FROM scan_targets WHERE id=1').get().attempts, 2);
+  const concurrent = await Promise.all([claim('a2'), claim('a2')]);
+  const taken = concurrent.find(Boolean);
+  assert.equal(taken.target.id, 1);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM scan_targets WHERE lease_agent_id='a2' AND status='leased'").get().n, 1);
+  fail('a2', 8_000);
+  fail('a2', 4_000);
+  assert.equal((await claim('a2')).leaseToken, taken.leaseToken);
+  sql.prepare("INSERT INTO agent_power_pauses VALUES('fresh','a1',?,?,'thermal-severe',?)").run(now+1,now+2,now+2);
+  assert.equal((await claim('a1')).target.id, 2);
+});
+
+test('latest open episode stays protected until strictly newer closure, with indexed lookup', t => {
+  const { sql } = fixture(t, 2);
+  const query = `SELECT ${policy.currentPowerHold} AS held FROM scan_agents a WHERE a.id='a0'`;
+  const held = () => sql.prepare(query).get().held;
+  const pause = sql.prepare("INSERT INTO agent_power_pauses VALUES(?,?,?,?,'thermal-severe',?)");
+  pause.run('old','a0',1,null,100);
+  pause.run('other','a1',10,11,11);
+  assert.equal(held(), 1);
+  pause.run('closed','a0',5,6,6);
+  assert.equal(held(), 0);
+  pause.run('tie','a0',5,null,7);
+  assert.equal(held(), 1);
+  pause.run('open','a0',7,null,8);
+  assert.equal(held(), 1);
+  sql.prepare("UPDATE agent_power_pauses SET resumed_at=9 WHERE key='open'").run();
+  assert.equal(held(), 0);
+  const plan = sql.prepare('EXPLAIN QUERY PLAN ' + query).all().map(r => r.detail).join('\n');
+  assert.equal((plan.match(/power_pause_agent_time_idx/g) || []).length, 2);
+  assert.doesNotMatch(plan, /SCAN (?:p|next)\b/);
 });

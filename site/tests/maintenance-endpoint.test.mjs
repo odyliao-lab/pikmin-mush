@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {Script} from 'node:vm';
 import ts from 'typescript';
 import {pendingUploadState} from '../lib/upload-pending.mjs';
+import {currentPowerHold} from '../lib/fleet-policy.mjs';
 
 test('independent source is bound to its own key, not a forged header',()=>{
  const source=readFileSync(new URL('../lib/cloud.ts',import.meta.url),'utf8');
@@ -42,6 +43,7 @@ test('maintenance writes require the dedicated secret and report bounded health'
     {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
   new Script(code).runInNewContext({exports,Date,require(p){
     if(p.endsWith('/upload-pending.mjs'))return {pendingUploadState};
+    if(p.endsWith('/fleet-policy.mjs'))return {currentPowerHold};
     if(p.endsWith('/history-retention.mjs')) return {
       readHistoryRetention:async()=>({mode:'dry_run',tables:[]}),
       runHistoryRetention:async()=>({mode:'dry_run',busy:historyBusy,lastRunAt:historyBusy?now+1:now,lastSucceededAt:now,consecutiveFailures:0,tables:historyFailed?[{last_error:'archive_and_delete'}]:[]}),
