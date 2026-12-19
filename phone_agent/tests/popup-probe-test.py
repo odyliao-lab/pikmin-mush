@@ -97,6 +97,12 @@ for prefix in ('p20', 'p21'):
     assert len(groups[prefix+'_frame']) >= 48
     assert len(groups[prefix+'_text']) >= 160
     assert len(groups[prefix+'_button']) >= 96
+# The pending dashboard candidate is isolated from current main's p32.
+assert ('dashboard', '1440', '3120', '720', '2890', 'p51') in templates
+assert groups['p51_frame'] == groups['p32_frame']
+assert groups['p51_button'] == groups['p32_button']
+assert len(groups['p51_text']) == len(groups['p32_text'])
+assert sum(a != b for a,b in zip(groups['p51_text'], groups['p32_text'])) == 6
 recovery = (root / 'popup-recovery.sh').read_text(encoding='utf-8')
 allowed = re.search(r'case "\$1" in ([a-z|]+)\) ;; \*\) return 1', recovery)
 assert allowed, 'popup action contract not found'
