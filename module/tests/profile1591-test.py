@@ -100,12 +100,12 @@ for version in ('152', '153', '154', '155', '156', '1561', '157', '1581'):
     assert not all(matches), '159.1 misidentified as '+version
 assert not all(mapped_bytes(address, len(signature(sig)))[1] == signature(sig) for address,sig in (
     (0x60FCB20, 'SIG159_Register'), (0x7C0BEB8, 'SIG159_Update'), (0x7C0CA18, 'SIG159_Override'))), '159.1 misidentified as 159.0'
-assert '&& !is159 && !is1591)' in source
-assert 'const bool is159 = !is1591 &&' in source
+assert '&& !is159 && !is1591 && !is1595)' in source
+assert 'const bool is159 = !is1595 && !is1591 &&' in source
 assert 'TARGET_PIKMIN_1591_VERSION_CODE 1796101194' in source
 print('159.1 exact inputs / consumed layouts / old-profile exclusion / fail-closed passed')
 
 # The selected registration callback must use the same profile as GPS hooks.
-assert 'void *target = is1591 ? target1591 :' in source
-assert 'void *upd = is1591 ? update1591 :' in source
-assert 'void *set_override = is1591 ? override1591 :' in source
+assert 'void *target = is1595 ? target1595 : is1591 ? target1591 :' in source
+assert 'void *upd = is1595 ? update1595 : is1591 ? update1591 :' in source
+assert 'void *set_override = is1595 ? override1595 : is1591 ? override1591 :' in source
