@@ -1,0 +1,11 @@
+# Cancer level 2 load trial
+
+Cancer has a scoped runtime adjunct loaded by its existing Agent. The earlier version requested a full cooling cycle at every level 2 point boundary. The trial adjunct in `phone_agent/scoped/cancer-cooling.sh` waits 30 seconds before requesting the next target at level 2, keeping the game running. At levels 0 and 1 there is no additional delay.
+
+The existing Agent invokes `scan_can_run` and the original power guard on every loop before this hook. Level 3, sensor failures, battery limits, plugged-in draining, manual pause, and charging recovery remain under that guard. The hook refuses claims during cooling and while upload or ACK data remains pending. It never changes charging controls, thermal sensors, game data, credentials or ACK behavior. All other adjunct functions preserve the deployed Cancer behavior.
+
+This file is an explicitly scoped source reference. It is not added to generic release packaging or automatically installed on other devices. The deployed Cancer Agent retains its original integration and uploader. Changing only the adjunct requires restarting its unique Agent at an uploaded/ACK-clear boundary, preserving its cgroup and original pause state. Complete and verify an on-device root-only recovery snapshot first. Retain only the latest verified snapshot according to the existing policy.
+
+The trial began on 2026-12-20 at 11:19:29 Asia/Taipei. A follow-up assessment is scheduled at 23:20. Compare nonzero target throughput, accepted data, ACKs, cooling duration and thermal severity over the trial. Separate ordinary scanning from dedicated rechecks and empty points. Increased serious cooling, charging problems or reduced throughput calls for reassessment and restoration of the previous adjunct through the same protected procedure. The original guard must remain intact.
+
+Validation includes `sh phone_agent/tests/cancer-level2-test.sh` on Android, including broken pending symlinks, and the existing `bash phone_agent/tests/power-guard-test.sh`. The adjunct is syntax-checked on both host and Android. Private operational evidence, device snapshots and screenshots stay outside Git. Three fresh nonzero target chains are required for runtime acceptance. This document does not by itself assert runtime acceptance or a measured efficiency gain.
