@@ -322,35 +322,41 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
   try {
     const initial=await readHistoryRetention(db,now);
     const dryRun=initial.mode==='dry_run';
-    const catchUp=!dryRun&&(options.catchUp===true||initial.pendingTotal>CATCH_UP_TARGET||
-      initial.tables.some(t=>t.managed==='backup'&&Number(t.eligible_count)>CATCH_UP_TARGET));
+    const catchUp=!dryRun&&(options.catchUp===true||initial.pendingTotal>CATCH_UP_TARGET);
     const maxRows=catchUp?CATCH_UP_ROWS:ROUTINE_ROWS;
     const maxMs=Math.min(options.maxMs??8000,8000);
     const inBudget=()=>clock()-began<maxMs;
     const depleted=new Set(),columns=new Map(),deleted=new Map(),tableErrors=new Map(),catalogPages=new Map();
-    runStage='backup_expiry';
-    // Give expired copies priority within the existing total row/time budget.
-    // Individual deletes stay small; collection cannot add work above that cap.
-    while(backupDeleted<maxRows&&inBudget()) {
-    const gcRows=Math.min(500,maxRows-backupDeleted);
-    const expiry=await db.prepare(`DELETE FROM retention_backups WHERE (table_name,row_key) IN
-      (SELECT table_name,row_key FROM (
-        SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_archived_idx
-          WHERE archived_at<=? ORDER BY archived_at LIMIT ?)
-        UNION
-        SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_expiry_idx
-          WHERE expires_at<=? ORDER BY expires_at LIMIT ?)
-      ) LIMIT ?)
-      AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`)
-      .bind(now-BACKUP_MS,gcRows,now,gcRows,gcRows,owner,clock()).run();
-    const collected=Number(expiry.meta.changes||0);
-    backupDeleted+=collected;
-    if(collected<gcRows)break;
-    }
-    const offset=Math.floor(now/900000)%RULES.length;
+    const collectExpiredBackups=async()=>{
+      runStage='backup_expiry';
+      while(totalDeleted+backupDeleted<maxRows&&inBudget()) {
+        const gcRows=Math.min(500,maxRows-totalDeleted-backupDeleted);
+        const expiry=await db.prepare(`DELETE FROM retention_backups WHERE (table_name,row_key) IN
+          (SELECT table_name,row_key FROM (
+            SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_archived_idx
+              WHERE archived_at<=? ORDER BY archived_at LIMIT ?)
+            UNION
+            SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_expiry_idx
+              WHERE expires_at<=? ORDER BY expires_at LIMIT ?)
+          ) LIMIT ?)
+          AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`)
+          .bind(now-BACKUP_MS,gcRows,now,gcRows,gcRows,owner,clock()).run();
+        const collected=Number(expiry.meta.changes||0);
+        backupDeleted+=collected;
+        if(collected<gcRows)break;
+      }
+    };
+    const slot=Math.floor(now/900000);
+    const expiredPending=Number(initial.tables.find(t=>t.managed==='backup')?.eligible_count||0);
+    // Either kind of work can use the whole budget. When both have work,
+    // alternate the first turn across the existing 15-minute maintenance slots.
+    const liveFirst=!dryRun&&expiredPending>0&&initial.pendingTotal>expiredPending&&slot%2===1;
+    if(!liveFirst)await collectExpiredBackups();
+    const offset=slot%RULES.length;
     const ordered=[...RULES.slice(offset),...RULES.slice(0,offset)];
     // Every table gets a turn before another round: large events cannot starve
     // terminal targets or guarded parent jobs. Count inventory once after work.
+    runStage='archive_and_delete';
     if(!dryRun)do {
       let progress=0;
       for(const rule of ordered) {
@@ -377,6 +383,7 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
       }
       if(!progress)break;
     }while(inBudget()&&totalDeleted+backupDeleted<maxRows);
+    if(liveFirst)await collectExpiredBackups();
     runStage='inventory';
     // Accurate backlog for all modified tables even if the deletion budget was
     // reached. Untouched inventory rotates on ordinary scheduled maintenance.

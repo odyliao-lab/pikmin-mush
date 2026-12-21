@@ -237,3 +237,38 @@ test('expired copies and new archives share the original total row budget',async
  assert.equal(f.count('scan_agent_events'),12000-report.run.deleted);
  assert.equal(f.count('retention_backups'),report.run.deleted);
 });
+
+test('sustained backup expiry and live backlog each get first use of the shared budget',async()=>{
+ const f=fixture();f.active();events(f,12000);seedPending(f,10001);
+ const put=f.sql.prepare("INSERT INTO retention_backups VALUES('scan_agent_events',?,'{}',?,?,?)");
+ f.sql.exec('BEGIN');
+ for(let i=0;i<2*CATCH_UP_ROWS+1;i++)put.run('expired-'+i,now-8*DAY,now-1,'old');
+ put.run('keep',now,now+DAY,'keep');f.sql.exec('COMMIT');
+ f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',?,?)")
+  .run(2*CATCH_UP_ROWS+1,now-1);
+
+ const backupFirst=await runHistoryRetention(f.db,now);
+ assert.equal(backupFirst.run.expiredBackupsDeleted,CATCH_UP_ROWS);
+ assert.equal(backupFirst.run.deleted,0);
+
+ const liveFirst=await runHistoryRetention(f.db,now+15*60*1000);
+ assert.equal(liveFirst.run.deleted,CATCH_UP_ROWS);
+ assert.equal(liveFirst.run.expiredBackupsDeleted,0);
+ assert.equal(liveFirst.run.recoveryRows,CATCH_UP_ROWS);
+ assert.equal(f.count('scan_agent_events'),12000-CATCH_UP_ROWS);
+ assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM retention_backups WHERE batch_id='old'").get().n,CATCH_UP_ROWS+1);
+ assert.equal(f.sql.prepare("SELECT COUNT(*) n FROM retention_backups WHERE row_key='keep'").get().n,1);
+});
+
+test('after a live-first pass, backup expiry can use only the remaining row budget',async()=>{
+ const f=fixture();f.active();events(f,CATCH_UP_ROWS-50);seedPending(f,CATCH_UP_ROWS-50);
+ const put=f.sql.prepare("INSERT INTO retention_backups VALUES('scan_agent_events',?,'{}',?,?,?)");
+ for(let i=0;i<100;i++)put.run('expired-'+i,now-8*DAY,now-1,'old');
+ f.sql.prepare("INSERT INTO retention_table_stats(table_name,eligible_count,checked_at) VALUES('retention_backups',100,?)")
+  .run(now-1);
+
+ const report=await runHistoryRetention(f.db,now+15*60*1000,{catchUp:true});
+ assert.equal(report.run.deleted,CATCH_UP_ROWS-50);
+ assert.equal(report.run.expiredBackupsDeleted,50);
+ assert.equal(report.tables.find(t=>t.table==='retention_backups').eligible_count,50);
+});
