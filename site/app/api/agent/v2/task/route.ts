@@ -4,6 +4,7 @@ import {
 } from "../../../../../lib/fleet";
 import { versionCompatibility } from "../../../../../lib/metrics";
 import { cleanTsv } from "../../../../../lib/scans";
+import { reportPoiHex } from "../../../../../lib/scan-outcomes.mjs";
 
 export async function GET(request: Request) {
   const agent = await authorizeFleetAgent(request);
@@ -17,6 +18,8 @@ export async function GET(request: Request) {
   }
   const task = await claimTask(refreshed);
   if (!task) return plain("0\twait\n");
+  const optIn = new URL(request.url).searchParams.getAll('poi_receipt');
+  const hex = optIn.length === 1 && optIn[0] === '1' ? reportPoiHex(task.target) : '';
   return plain([
     task.job.id,
     "target",
@@ -31,6 +34,7 @@ export async function GET(request: Request) {
     Number(task.target.cycle),
     task.leaseToken,
     cleanTsv(task.target.country || "-"),
-    cleanTsv(task.target.city),
+    cleanTsv(task.target.city) || (hex ? '-' : ''),
+    ...(hex ? [hex] : []),
   ].join("\t") + "\n");
 }

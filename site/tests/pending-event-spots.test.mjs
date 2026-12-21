@@ -13,10 +13,10 @@ const located=new Function('return '+html.match(/const located=(.*?);const gps=/
 const gps=new Function('located','return '+html.match(/const gps=(.*?);const source=/)[1])(located);
 
 test('the catalogue has unique IDs and pending venues never receive fake GPS coordinates',()=>{
- assert.equal(notices.length,4);
+ assert.equal(notices.length,10);
  assert.equal(out.EVENT_SPOT_SEED.length,99);
- assert.equal(new Set([...out.EVENT_SPOT_SEED,...notices].map(s=>s.id)).size,103);
- assert.equal([...out.EVENT_SPOT_SEED,...notices].filter(located).length,103);
+ assert.equal(new Set([...out.EVENT_SPOT_SEED,...notices].map(s=>s.id)).size,109);
+ assert.equal([...out.EVENT_SPOT_SEED,...notices].filter(located).length,108);
  const pending={lat:null,lng:null};
  assert.equal(located(pending),false);
  assert.equal(gps(pending),'座標待確認');

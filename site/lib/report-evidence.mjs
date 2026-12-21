@@ -6,7 +6,18 @@ export const REPORT_CANDIDATES_SQL = `WITH recent AS MATERIALIZED (
  ) SELECT c.key AS challenge_key,c.location_id AS id,
   c.start_ms,c.identity_confidence,c.first_recorded_at AS discovered_at,
   c.first_recorded_at AS first_seen,m.lat,m.lng,m.level,m.type,
-  m.challenger_count,m.challenger_capacity,m.finish_ms
+  m.challenger_count,m.challenger_capacity,m.finish_ms,
+  (SELECT CASE WHEN COUNT(*)<>1 OR COALESCE(t.completed_agent_id,h.completed_agent_id,'')<>o.agent_id
+      OR o.received_at*1000 < COALESCE(t.leased_at,h.leased_at)
+      OR o.received_at*1000 > COALESCE(t.completed_at,h.completed_at) THEN 'unknown'
+    WHEN COALESCE(t.verification_kind,h.verification_kind)='' THEN 'ordinary'
+    WHEN COALESCE(t.verification_mushroom_id,h.verification_mushroom_id)=c.location_id AND
+         COALESCE(t.verification_kind,h.verification_kind) IN ('candidate','candidate-giant','giant-recheck')
+      THEN 'verification' ELSE 'unknown' END
+   FROM mushroom_observations o
+   LEFT JOIN scan_targets t ON t.id=o.target_id
+   LEFT JOIN scan_target_history h ON h.id=o.target_id AND t.id IS NULL
+   WHERE o.challenge_key=c.key AND o.received_at=c.first_recorded_at) AS discovery_source
  FROM recent c JOIN mushrooms m ON m.id=c.location_id AND m.start_ms=c.start_ms
  WHERE m.level=? AND m.challenger_capacity>0 AND m.challenger_count>=0
    AND m.challenger_count<5 AND m.challenger_count<=m.challenger_capacity
@@ -18,13 +29,24 @@ export const REPORT_CANDIDATES_SQL = `WITH recent AS MATERIALIZED (
 // target-attributed observations still prove what was actually rechecked.
 export const REPORT_EVIDENCE_SQL = `WITH targets AS (
  SELECT id,verification_mushroom_id,verification_kind,status,leased_at,completed_at,
-        completed_agent_id,lat,lng FROM scan_targets WHERE verification_batch=?
+        completed_agent_id,lat,lng,verification_result AS report_tag FROM scan_targets WHERE verification_batch=?
  UNION ALL
  SELECT h.id,h.verification_mushroom_id,h.verification_kind,h.status,h.leased_at,
-        h.completed_at,h.completed_agent_id,h.lat,h.lng FROM scan_target_history h
+        h.completed_at,h.completed_agent_id,h.lat,h.lng,
+        (SELECT CASE WHEN json_valid(e.detail) THEN json_extract(e.detail,'$.report') END
+         FROM scan_agent_events e WHERE e.agent_id=h.completed_agent_id AND e.at=h.completed_at
+          AND e.target_id=h.id AND e.job_id=h.job_id AND e.event_type=CASE h.status
+            WHEN 'completed' THEN 'target_completed' ELSE 'target_failed' END LIMIT 1)
+ FROM scan_target_history h
  WHERE h.verification_batch=? AND NOT EXISTS(SELECT 1 FROM scan_targets t WHERE t.id=h.id)
  ) SELECT t.id AS target_id,t.verification_mushroom_id AS id,t.status,t.lat,t.lng,
- t.verification_kind,t.leased_at,t.completed_at,
+ t.verification_kind,t.leased_at,t.completed_at,t.report_tag,m.last_seen AS current_seen,
+ CASE WHEN o.key IS NOT NULL THEN EXISTS(
+   SELECT 1 FROM mushroom_observations y JOIN mushroom_challenges yc ON yc.key=y.challenge_key
+   WHERE y.target_id=t.id AND y.agent_id=t.completed_agent_id
+     AND yc.location_id=t.verification_mushroom_id AND y.level<>o.level
+     AND y.received_at>=CAST((t.leased_at+999)/1000 AS INTEGER)
+     AND y.received_at<=CAST(t.completed_at/1000 AS INTEGER)) ELSE 0 END AS mixed_levels,
  c.key AS challenge_key,c.start_ms,c.first_recorded_at AS discovered_at,
  o.level,o.type,o.challenger_count,o.challenger_capacity,o.finish_ms,o.received_at,
  m.start_ms AS current_start_ms,m.level AS current_level,m.type AS current_type,
@@ -41,9 +63,22 @@ export const REPORT_EVIDENCE_SQL = `WITH targets AS (
  LEFT JOIN mushrooms m ON m.id=t.verification_mushroom_id
  WHERE t.verification_kind IN ('candidate','candidate-giant') ORDER BY t.id`;
 
-export function reportEvidence(row, now = Date.now()) {
-  const refreshed = row.status === 'completed' && row.received_at != null &&
+export function reportEvidence({report_tag, current_seen, mixed_levels, ...row}, now = Date.now()) {
+  const completed = row.status === 'completed' &&
     row.leased_at > 0 && row.completed_at >= row.leased_at;
+  const raw = completed && /^poi1\/([1-4])\/(\d{10})$/.exec(report_tag ?? '');
+  const level = raw ? Number(raw[1]) : null;
+  const at = raw ? Number(raw[2]) : null;
+  const hasUpload = completed && row.received_at != null;
+  // A lower-level sighting may disqualify, never qualify. If anything disagrees,
+  // neither a stale map entry nor a contradictory upload can decide the result.
+  const conflict = mixed_levels === 1 || report_tag === 'evidence_conflict' ||
+    (raw && (at < Math.floor(row.leased_at/1000) || at > Math.floor(row.completed_at/1000) ||
+      (hasUpload && level !== row.level) || (level < 3 && current_seen >= at)));
+  const refreshed = hasUpload && !conflict;
+  const evidence_reason = conflict ? 'evidence_conflict' : refreshed ? 'observed' :
+    raw ? (level < 3 ? 'observed_nonmatch' : 'receipt_missing') :
+    ['query_only','refresh_timeout','upload_failed'].includes(report_tag) ? report_tag : 'unconfirmed';
   const count = Number(row.challenger_count ?? -1);
   const capacity = Number(row.challenger_capacity ?? 0);
   const changed = row.current_start_ms !== row.start_ms || row.current_type !== row.type ||
@@ -52,7 +87,10 @@ export function reportEvidence(row, now = Date.now()) {
     (row.current_finish_ms > 0 && row.current_finish_ms <= now) || row.invalidated_at > 0 ||
     row.giant_recheck_status === 'invalid';
   const participantsChanged = row.current_count !== count || row.current_capacity !== capacity;
-  return {...row, refreshed, challenger_count: count, challenger_capacity: capacity,
+  return {...row, refreshed, evidence_reason,
+    receipt_level: raw && !conflict ? level : null,
+    receipt_at: raw && !conflict ? Math.max(at*1000,row.leased_at) : null,
+    challenger_count: count, challenger_capacity: capacity,
     verified_at: refreshed ? Number(row.received_at) * 1000 : null,
     reason: !refreshed ? 'unconfirmed' : changed ? 'challenge_changed' : expired ? 'expired' :
       count >= 5 || row.current_count >= 5 ? 'participants_full' :

@@ -18,6 +18,8 @@
 #include "il2cpp-class.h"
 #include "And64InlineHook.hpp"
 #include "scanner-performance.h"
+#include "poi-receipt.h"
+#include <mutex>
 
 #define DO_API(r, n, p) r (*n) p
 
@@ -693,7 +695,43 @@ static const char *g_native_version = "";
 static int g_render_fps = 0;
 static char g_render_status_path[512] = {0};
 
+static char g_poi_target_path[512] = {0};
+static char g_poi_ready_path[512] = {0};
+static PoiReceipt g_poi;
+static std::mutex g_poi_lock;
+
+// Only 159.5 is enabled. The Agent publishes the private challenge before
+// writing the location. Ignore incomplete, multi-line or previous targets.
+static void begin_poi_receipt(long long applied) {
+    if (!g_poi_target_path[0]) return;
+    std::lock_guard<std::mutex> guard(g_poi_lock);
+    char line[280] = {};
+    FILE *f = fopen(g_poi_target_path, "r");
+    if (f) {
+        size_t n = fread(line, 1, sizeof(line)-1, f);
+        if (!feof(f) || ferror(f) || strlen(line) != n) line[0] = 0;
+        fclose(f);
+    }
+    g_poi.begin(line, applied, time(nullptr));
+}
+
+static void publish_poi_receipt(PoiReceipt::Action action, long ts) {
+    if (action == PoiReceipt::None) return;
+    // 0 is a conflict sentinel, never a level or an empty observation.
+    // Revoke the old result even if writing the replacement later fails.
+    if (action == PoiReceipt::Revoke) unlink(g_poi_ready_path);
+    const int witness = action == PoiReceipt::Revoke ? 0 : g_poi.level;
+    char tmp[540];
+    snprintf(tmp, sizeof(tmp), "%s.%d.tmp", g_poi_ready_path, getpid());
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    int written = fprintf(f, "%lld\t%s\t%d\t%ld\t%d\n",
+                          g_poi.token, g_poi.hex, witness, ts, getpid());
+    if (fclose(f) || written < 0 || rename(tmp, g_poi_ready_path)) unlink(tmp);
+}
+
 static void native_ready_marker() {
+    if (g_poi_target_path[0]) LOGI("Hunter 159.5-r2-large-giant");
     char tmp[540];
     snprintf(tmp, sizeof(tmp), "%s.%d.tmp", g_native_ready_path, getpid());
     FILE *f = fopen(tmp, "w");
@@ -811,15 +849,17 @@ static std::map<std::string, SeenMushroom> g_seen;
 static volatile int g_map_registration_trace_count = 0;
 
 // 讀 il2cpp C# string (Il2CppString: length@0x10, UTF-16 chars@0x14)
-static void read_cs_string(void *s, char *out, size_t outsz) {
+static void read_cs_string(void *s, char *out, size_t outsz, bool exact_id = false) {
     out[0] = 0;
     if (!s) return;
     int len = *(int *) ((uint8_t *) s + 0x10);
-    if (len <= 0 || (size_t) len > outsz - 1) len = (int) (outsz - 1);
+    if (len <= 0 || (exact_id && (size_t) len >= outsz)) return;
+    if ((size_t) len >= outsz) len = (int) (outsz - 1);
     auto *chars = (uint16_t *) ((uint8_t *) s + 0x14);
     size_t j = 0;
     for (int i = 0; i < len && j < outsz - 1; i++) {
         uint16_t c = chars[i];
+        if (exact_id && (c < 33 || c > 126)) { out[0] = 0; return; }
         out[j++] = (c < 128) ? (char) c : '?';
     }
     out[j] = 0;
@@ -914,7 +954,7 @@ static void observe_map_object(void *thiz, void *obj, bool legacy_map_manager) {
             void *proto = *(void **) ((uint8_t *) obj + OFF_ProtoPtr);
             if (proto) {
                 char id[128];
-                read_cs_string(*(void **) ((uint8_t *) proto + OFF_Proto_Id), id, sizeof(id));
+                read_cs_string(*(void **) ((uint8_t *) proto + OFF_Proto_Id), id, sizeof(id), true);
                 void *point = *(void **) ((uint8_t *) proto + OFF_Proto_Point);
                 double lat = point ? *(double *) ((uint8_t *) point + OFF_Point_Lat) : 0;
                 double lng = point ? *(double *) ((uint8_t *) point + OFF_Point_Lng) : 0;
@@ -950,23 +990,30 @@ static void observe_map_object(void *thiz, void *obj, bool legacy_map_manager) {
                 }
                 std::string key(id);
                 long ts = (long) time(nullptr);
+                std::lock_guard<std::mutex> guard(g_poi_lock);
+                bool exact = g_poi.token && g_target_token == g_applied_token &&
+                    point && near_current_target(lat, lng) && g_poi.matches(id, g_applied_token, ts);
+                if (exact) publish_poi_receipt(g_poi.observe(level), ts);
                 auto seen = g_seen.find(key);
                 // Only large(3)/giant(4) enter TSV. Object-refresh evidence remains independent.
                 bool should_log = (level == 3 || level == 4) && !key.empty() &&
-                    (seen == g_seen.end() || seen->second.finish_ms != finishMs ||
+                    ((exact && g_poi.force_tsv(level)) ||
+                     seen == g_seen.end() || seen->second.finish_ms != finishMs ||
                      seen->second.challenger_count != challengerCount ||
                      seen->second.total_power != totalPower ||
                      ts - seen->second.logged_at >= 600);
                 if (should_log) {
-                    g_seen[key] = {finishMs, ts, challengerCount, totalPower};
                     LOGI("[MUSH] id=%s lat=%.7f lng=%.7f lv=%d type=%d players=%d/%d power=%.0f finish=%lld",
                          id, lat, lng, level, ctype, challengerCount, challengerCapacity, totalPower, finishMs);
                     FILE *f = fopen(g_mush_path, "a");   // 每次重開，被外部 rm 也會重建
                     if (f) {
-                        fprintf(f, "%ld\t%s\t%.7f\t%.7f\t%s\t%d\t%d\t%d\t%lld\t%d\t%d\t%.2f\t%lld\n",
+                        int written = fprintf(f, "%ld\t%s\t%.7f\t%.7f\t%s\t%d\t%d\t%d\t%lld\t%d\t%d\t%.2f\t%lld\n",
                                 ts, id, lat, lng, cluster, cooldown, level, ctype, finishMs,
                                 challengerCount, challengerCapacity, totalPower, startMs);
-                        fclose(f);
+                        if (!fclose(f) && written > 0) {
+                            g_seen[key] = {finishMs, ts, challengerCount, totalPower};
+                            if (exact) g_poi.positive_written = true;
+                        }
                     }
                 }
             }
@@ -1073,10 +1120,12 @@ static void hooked_LCUpdate(void *thiz, void *method) {
             NullableLatLngAlt nv;
             memset(&nv, 0, sizeof(nv));
             nv.hasValue = 1; nv.lat = g_cur_lat; nv.lng = g_cur_lng; nv.alt = 0;
+            const long long next_token = g_target_token;
             fn_SetOverride(thiz, &nv, nullptr);
-            g_applied_lat = g_cur_lat; g_applied_lng = g_cur_lng;
-            g_applied_token = g_target_token;
-            applied_refresh_token = g_target_token;
+            g_applied_lat = nv.lat; g_applied_lng = nv.lng;
+            g_applied_token = next_token;
+            applied_refresh_token = next_token;
+            begin_poi_receipt(next_token);
             g_refresh_pending = true;
             g_query_written_token = -1;
             if (g_gmo_manager && g_clear_cache_method) {
@@ -1270,6 +1319,11 @@ void install_hooks(const char *game_data_dir) {
     snprintf(g_native_ready_path, sizeof(g_native_ready_path), "%s/files/native.ready", game_data_dir);
     unlink(g_native_ready_path);
     g_native_version=profile_version;
+    if (is1595) {
+        snprintf(g_poi_target_path, sizeof(g_poi_target_path), "%s/files/poi.target", game_data_dir);
+        snprintf(g_poi_ready_path, sizeof(g_poi_ready_path), "%s/files/poi.ready", game_data_dir);
+        unlink(g_poi_ready_path);
+    }
     if (is155 || is156 || is1561 || is157 || is1581 || is159 || is1591 || is1595) {
         char path[512];
         snprintf(path,sizeof(path),"%s/files/scanner-render-fps.txt",game_data_dir);

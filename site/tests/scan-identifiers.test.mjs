@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {Script} from 'node:vm';
 import ts from 'typescript';
 import * as ids from '../lib/scan-identifiers.mjs';
+import * as outcomes from '../lib/scan-outcomes.mjs';
 import {scanEvidence} from '../lib/scan-evidence.mjs';
 import * as retentionPolicy from '../lib/retention-policy.mjs';
 
@@ -11,7 +12,7 @@ function load(path, dependencies) {
   const exports = {};
   new Script(ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022},
-  }).outputText).runInNewContext({exports, URL, require(name) {
+  }).outputText).runInNewContext({exports, URL, URLSearchParams, require(name) {
     for (const [suffix, value] of Object.entries(dependencies)) if (name.endsWith(suffix)) return value;
     throw Error(name);
   }});
@@ -36,6 +37,42 @@ test('real ACK handler binds the empty witness to request-time pending telemetry
     assert.equal((await route.POST(new Request('https://example.test/ack?'+params))).status,200);
     assert.equal(!!payload.evidence.recovery,value===0);
   }
+});
+
+test('v2 POI extension requires opt-in, authenticated ownership, settled upload and the same target',async()=>{
+  const t={id:12,verification_kind:'candidate',verification_mushroom_id:'p',country:'X',city:'',
+    leased_at:1797800000000,lease_expires_at:1797800090000};
+  let auth=true, pendingBytes=0, result;
+  const deps={
+    '/cloud':{plain:(body,status=200)=>new Response(body,{status}),
+      runtime:()=>({DB:{prepare:()=>({bind:()=>({first:async()=>null})})}})},
+    '/scan-outcomes.mjs':outcomes, '/scans':{cleanTsv:String},
+    '/metrics':{versionCompatibility:()=>({compatible:true})},
+    '/scan-identifiers.mjs':ids,'/scan-evidence.mjs':{scanEvidence},
+    '/fleet':{authorizeFleetAgent:async()=>auth?{id:'worker'}:null,touchAgent:async()=>{},
+      claimTask:async()=>({job:{id:4},target:t,leaseToken:'test'}),
+      agentRequestVersions:()=>({pendingBytes}),completeTask:async(_,i)=>{
+        result=outcomes.reportOutcome(t,i,1797800020000);return 'ok';
+      }},
+  };
+  const task=load('../app/api/agent/v2/task/route.ts',deps);
+  const ack=load('../app/api/agent/v2/ack/route.ts',deps);
+  const fields=async(q)=>(await (await task.GET(new Request('https://example.test/task'+q))).text())
+    .replace(/\n$/,'').split('\t');
+  assert.equal((await fields('')).length,14);
+  assert.deepEqual((await fields('?poi_receipt=1')).slice(13),['-','70']);
+  t.verification_kind='';
+  assert.equal((await fields('?poi_receipt=1')).length,14);
+  t.verification_kind='candidate';
+  const params=new URLSearchParams({job_id:4,target_id:12,lease:'test',ok:1,rows:0,evidence_version:1,
+    refresh_source:'object',restarts:0,poi_receipt:1,poi_id_hex:'70',poi_level:2,poi_at:1797800010,
+    poi_token:'179780000100000012'});
+  const post=()=>ack.POST(new Request('https://example.test/ack?'+params));
+  await post();assert.equal(result,'poi1/2/1797800010');
+  pendingBytes=1;await post();assert.equal(result,'evidence_conflict');
+  pendingBytes=0;params.append('refresh_source','query');await post();assert.equal(result,'evidence_conflict');
+  auth=false;result=null;
+  assert.equal((await post()).status,401);assert.equal(result,null);
 });
 
 test('IDs retain exact values beyond one million and 32 bits; malformed/unsafe IDs fail closed', () => {

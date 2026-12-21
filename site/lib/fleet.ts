@@ -6,7 +6,7 @@ import { canRollScanCycle, rollScanCycle } from "./target-history.mjs";
 import { buildScanPlan, normalizeScanConfig, COUNTRY_PACK_CATALOG } from "./scan-plans";
 import { currentPowerHold, deferRegularClaim, rotationSlots, ROTATION_SLOTS, qualifiedForSlot } from "./fleet-policy.mjs";
 import { ROTATION_DAYS, rotationWindow } from "./rotation-plan.mjs";
-import { classifyScanOutcome, SCAN_OUTCOME_LABELS } from "./scan-outcomes.mjs";
+import { classifyScanOutcome, reportOutcome, SCAN_OUTCOME_LABELS } from "./scan-outcomes.mjs";
 import {
   HEARTBEAT_SAMPLE_MS, agentHealth, recordAgentEvent, versionCompatibility,
 } from "./metrics";
@@ -652,6 +652,7 @@ export async function completeTask(
     message: string;
     outcome?: string;
     evidence?: Record<string, unknown> | null;
+    poiFields?: URLSearchParams;
   },
 ) {
   const db = runtime().DB;
@@ -670,6 +671,7 @@ export async function completeTask(
   const completedDelta = target.verification_kind ? 0 :
     status === "completed" || status === "failed" ? 1 : 0;
   const outcome = classifyScanOutcome(input);
+  const report = reportOutcome(target, input, now);
   const message = input.ok
     ? `${agent.display_name} 完成 ${target.city}，新增 ${input.rows} 行（${SCAN_OUTCOME_LABELS[outcome]}）`
     : status === "failed"
@@ -679,10 +681,12 @@ export async function completeTask(
       lease_agent_id='', lease_token='', lease_expires_at=0,
       captured_rows=captured_rows+?, captured_bytes=captured_bytes+?,
       error=?, updated_at=?, completed_at=CASE WHEN ? IN ('completed','failed') THEN ? ELSE 0 END,
-      completed_agent_id=CASE WHEN ? IN ('completed','failed') THEN ? ELSE completed_agent_id END
+      completed_agent_id=CASE WHEN ? IN ('completed','failed') THEN ? ELSE completed_agent_id END,
+      verification_result=CASE WHEN verification_kind IN ('candidate','candidate-giant')
+        THEN ? ELSE verification_result END
     WHERE id=? AND status='leased' AND lease_agent_id=? AND lease_token=?`)
     .bind(status, input.rows, input.bytes, input.message, now, status, now,
-      status, agent.id,
+      status, agent.id, report,
       target.id, agent.id, input.leaseToken).run();
   if (!targetUpdate.meta.changes) return "stale" as const;
   await db.batch([
@@ -703,24 +707,33 @@ export async function completeTask(
         status, input.rows, status, now, agent.id),
   ]);
   const giantRecheckResult = await finalizeGiantRecheck(target, status, now);
-  if (status === 'completed' && target.verification_kind && target.verification_mushroom_id) {
+  if (status === 'completed' && target.verification_kind && target.verification_mushroom_id &&
+      report !== 'evidence_conflict' && !/^poi1\/[12]\//.test(report)) {
+    const start = Math.ceil(Number(target.leased_at)/1000), end = Math.floor(now/1000);
+    const observed = report.startsWith('poi1/') ? report.slice(0,6) : '';
     // Require ingestion attributable to this exact verification lease and the
     // current challenge, not merely a newer heartbeat or a different nearby POI.
     await db.prepare(`UPDATE mushrooms SET participants_verified_at=COALESCE((
       SELECT MAX(o.received_at) FROM mushroom_observations o
       JOIN mushroom_challenges c ON c.key=o.challenge_key
-      WHERE o.target_id=? AND c.location_id=mushrooms.id AND c.start_ms=mushrooms.start_ms
+      WHERE o.target_id=? AND o.agent_id=? AND c.location_id=mushrooms.id AND c.start_ms=mushrooms.start_ms
         AND o.level=mushrooms.level AND o.type=mushrooms.type
         AND o.received_at>=? AND o.received_at<=?
+        AND (?='' OR ?='poi1/'||o.level)
+        AND NOT EXISTS (SELECT 1 FROM mushroom_observations x
+          JOIN mushroom_challenges xc ON xc.key=x.challenge_key
+          WHERE x.target_id=o.target_id AND x.agent_id=o.agent_id AND xc.location_id=mushrooms.id
+            AND x.received_at BETWEEN ? AND ? AND x.level<>o.level)
     ),participants_verified_at) WHERE id=?`)
-      .bind(target.id,Math.ceil(Number(target.leased_at)/1000),Math.floor(now/1000),target.verification_mushroom_id).run();
+      .bind(target.id,agent.id,start,end,observed,observed,start,end,target.verification_mushroom_id).run();
   }
   const durationMs = target.leased_at ? Math.max(0, now - Number(target.leased_at)) : 0;
   await recordAgentEvent({
     agentId: agent.id,
     type: input.ok ? "target_completed" : "target_failed",
     at: now, jobId: job.id, targetId: target.id, rows: input.rows,
-    bytes: input.bytes, durationMs, detail: JSON.stringify({outcome, evidence:input.evidence ?? null, message:input.message.slice(0,160)}),
+    bytes: input.bytes, durationMs, detail: JSON.stringify({outcome, ...(report ? {report} : {}),
+      evidence:input.evidence ?? null, message:input.message.slice(0,160)}),
   });
   if (input.ok && input.rows === 0) {
     await recordAgentEvent({

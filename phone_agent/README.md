@@ -6,6 +6,16 @@ Root Android常駐掃描Agent，接受雲端逐點派工、等待遊戲native刷
 
 版本驗收入口更新於 2026-12-02。
 
+## 159.5 複查回執候選（2026-12-21）
+
+Hunter `159.5-r2-large-giant` 保留原版位與 3／4 級 TSV 政策。Agent 維持各機版本與認證、上傳、電源及溫控流程。新 Agent 在請領任務時加上 `poi_receipt=1`。站台只對大菇與巨菇候選附加第 15 欄，內容是完整 POI ID 的小寫十六進位編碼。限可列印、無空白的 ASCII，長度 1 至 127 bytes。舊站台或一般掃描仍走原流程。
+
+- Agent 在遊戲私有目錄寫入 `poi.target`，以秒級時間與八位目標編號組成的 18 位識別碼綁定 POI。編號超出八位即不提供回執。Hunter 必須已套用同一目標，並在 180 秒內收到附近同一 POI 的地圖物件，才會產生 `poi.ready`。同一目標出現互相矛盾的有效等級時撤銷回執並標示 `poi_level=0`。這個值只代表證據衝突，不能據此推論降級或空點。衝突標記隨待送 ACK 保留，不附 POI ID。
+- 明確讀到等級 1 或 2，只在當次 ACK 附帶觀測回執。等級 3 或 4 可跨過原本 600 秒去重一次，仍透過原 TSV 和上傳程序確認。回執不能取代站台收件、成功 ACK，或修復後三個不同新正式目標的驗收。
+- Agent 比對遊戲 PID、程序啟動時間、`native.ready`、`scan.ready`、POI、時間與已接受的檔案位置。查詢回應、重啟、零列本身、缺少或過期回執，均不能證明該菇已變小。待送 ACK 保留原本欄位，重試時不重播觀測回執。
+- `tools/scoped-poi-receipt.py --awk-output patch.awk` 只產生局部更新程式。經核身、確認維護時機並驗證裝置內完整備份後，在裝置內私有目錄將正向輸出存為暫存檔，再用 `awk -v reverse=1 -f patch.awk` 還原到另一檔案比對原件，核對退出碼、語法與檔案雜湊。任何差異即停止。不得將私有腳本與憑證輸出到終端或其他裝置。安裝與重新啟動另依正式維護流程逐台辦理。
+- `native.ready` 仍為 PID 與遊戲版本，必須另核實實裝 ABI 雜湊，以及同一個新遊戲 PID 的 `Perfare` 日誌 `Hunter 159.5-r2-large-giant`。離線驗證可執行 `module/tests/poi-receipt-test.cpp`、`phone_agent/tests/poi-receipt-test.sh`、`phone_agent/tests/scoped-poi-receipt-test.py` 及原有 159.5 profile、上傳與電源保護測試。
+
 ## 版本與驗收範圍
 
 - repo `agent.sh` 候選預設回報 **2.2.18**，包含待上傳 byte 數遙測及 empty recovery 候選行為。台中 Hunter159.0-r1-large-giant 沿用大型／巨大尺寸政策。 [尺寸政策](../docs/LARGE_GIANT_ONLY_POLICY_2026-11-12.md) · [159.0 建置紀錄](../docs/FLEET_159_CANDIDATE_2026-12-02.md) · [empty recovery contract](../docs/EMPTY_RECOVERY_CONTRACT.md)
