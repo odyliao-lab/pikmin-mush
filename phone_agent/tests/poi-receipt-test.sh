@@ -11,7 +11,9 @@ DIAG_SOURCE=object REFRESH_OK=1 DIAG_RESTARTS=0 OFFSET=100 AFTER_SIZE=100
 RECOVERY_BEFORE='42 1000' RECOVERY_NATIVE_BEFORE=$'42\t159.5'
 TASK_TARGET_ID=32 REFRESH_TOKEN=179777800000000032 TASK_POI_HEX=41622d37
 TASK_STARTED_AT=1797777999 NEW_ROWS=0 NEW_BYTES=0
-stat() { printf '10001\n'; }
+stat() {
+  if [ "$2" = '%u' ]; then printf '10001\n'; else command stat "$@"; fi
+}
 chown() { test "$1" = 10001; }
 date() { printf '1797778010\n'; }
 game_process_identity() { printf '%s\n' "$PROCESS"; }
@@ -46,7 +48,9 @@ for level in 3 4; do
   reject "$LINENO"
   test -n "$(NEW_ROWS=1 NEW_BYTES=60 poi_receipt_query)"
 done
-for level in 0 5 '1&x=1'; do
+proof 0
+test "$(poi_receipt_query)" = '&poi_receipt=1&poi_level=0'
+for level in 5 '1&x=1'; do
   proof "$level"
   reject "$LINENO"
 done
@@ -128,3 +132,13 @@ retry_scan_ack
 if grep -q poi_receipt "$TMP/ack"; then exit 1; fi
 test ! -e "$SCAN_PENDING"
 echo 'POI receipt: live ACK field, positive TSV, no frozen witness on retry passed'
+
+LEVEL=0 FAIL_ACK=1 PENDING=0
+run_task 35
+grep -q '&poi_receipt=1&poi_level=0$' "$TMP/ack"
+grep -q '&poi_receipt=1&poi_level=0' "$SCAN_PENDING"
+if grep -q 'poi_id_hex' "$SCAN_PENDING"; then exit 1; fi
+FAIL_ACK=0
+retry_scan_ack
+grep -q '&poi_receipt=1&poi_level=0$' "$TMP/ack"
+echo 'POI receipt: conflict veto survives pending retry with no proof or POI ID'

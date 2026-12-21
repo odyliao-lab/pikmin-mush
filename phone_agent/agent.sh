@@ -1075,7 +1075,6 @@ prepare_poi_target() {
 
 poi_receipt_query() {
   [ "$DIAG_SOURCE" = object ] && [ "$REFRESH_OK" = 1 ] && [ "$DIAG_RESTARTS" = 0 ] || return 1
-  [ "$OFFSET" = "$AFTER_SIZE" ] && [ "$(pending_upload_bytes)" = 0 ] || return 1
   [ ! -e "$SCAN_PENDING" ] && [ -n "$RECOVERY_BEFORE" ] || return 1
   [ "$RECOVERY_BEFORE" = "$(game_process_identity)" ] || return 1
   POI_PID="${RECOVERY_BEFORE%% *}"
@@ -1098,7 +1097,7 @@ poi_receipt_query() {
     NF!=5 || "x" $1 != "x" token {exit 1}
     NR==1 {if ($2!="object" || $5 !~ /^[0-9]+$/ || $5+0<stamp || $5+0>now) exit 1; object=$5}
     NR==2 {
-      if ("x" $2 != "x" hex || $3 !~ /^[1234]$/ || $4 !~ /^[0-9]+$/ ||
+      if ("x" $2 != "x" hex || $3 !~ /^[01234]$/ || $4 !~ /^[0-9]+$/ ||
           $4+0<object || $4+0>now || "x" $5 != "x" pid) exit 1
       print $3, $4
     }
@@ -1108,8 +1107,14 @@ poi_receipt_query() {
   [ "$#" = 2 ] || return 1
   case "$1" in 3|4) [ "$NEW_ROWS" -gt 0 ] && [ "$NEW_BYTES" -gt 0 ] || return 1 ;; esac
   [ "$RECOVERY_NATIVE_BEFORE" = "$(cat "$APP_FILES/native.ready")" ] || return 1
-  [ "$RECOVERY_BEFORE" = "$(game_process_identity)" ] && [ "$(pending_upload_bytes)" = 0 ] || return 1
+  [ "$RECOVERY_BEFORE" = "$(game_process_identity)" ] || return 1
   [ "$(cat "$POI_READY" 2>/dev/null)" = "$(printf '%s\t%s\t%s\t%s\t%s' "$REFRESH_TOKEN" "$TASK_POI_HEX" "$1" "$2" "$POI_PID")" ] || return 1
+  if [ "$1" = 0 ]; then
+    # Conflicting valid levels. This can only veto a confirmation.
+    printf '&poi_receipt=1&poi_level=0'
+    return
+  fi
+  [ "$OFFSET" = "$AFTER_SIZE" ] && [ "$(pending_upload_bytes)" = 0 ] || return 1
   printf '&poi_receipt=1&poi_id_hex=%s&poi_level=%s&poi_at=%s&poi_token=%s' \
     "$TASK_POI_HEX" "$1" "$2" "$REFRESH_TOKEN"
 }
@@ -1335,6 +1340,11 @@ execute_scan_task() {
   POI_QUERY=""
   if [ "$MAP_REFRESH_EXPERIMENT" = 1 ] && [ -n "$TASK_POI_HEX" ]; then
     POI_QUERY="$(poi_receipt_query)" || POI_QUERY=""
+    if [ "$POI_QUERY" = '&poi_receipt=1&poi_level=0' ]; then
+      # Preserve only the conflict veto, never an ID, positive or empty proof.
+      DIAG_QUERY="${DIAG_QUERY%%&recovery_version=*}$POI_QUERY"
+      POI_QUERY=""
+    fi
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$JOB_ID" "$TASK_TARGET_ID" "$TASK_LEASE" "$NEW_ROWS" "$NEW_BYTES" "$DIAG_QUERY" "$AFTER_SIZE" >"$SCAN_PENDING"

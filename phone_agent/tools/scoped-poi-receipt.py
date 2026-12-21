@@ -26,7 +26,7 @@ def rules(reference):
         ("execute_scan_task() {", helper),
         ('  TASK_CITY="$4"', '  TASK_CITY="$4"\n  TASK_POI_HEX="${5:-}"'),
         (before, block(before, '      prepare_poi_target || TASK_POI_HEX=""\n    fi')),
-        (diag, block(diag, '    POI_QUERY="$(poi_receipt_query)" || POI_QUERY=""\n  fi')),
+        (diag, block(diag, '      POI_QUERY=""\n    fi\n  fi')),
         (' 1 "$DIAG_QUERY"; then', ' 1 "$DIAG_QUERY$POI_QUERY"; then'),
         ('/api/agent/v2/task"', '/api/agent/v2/task?poi_receipt=1"'),
         ('"${13}" "${14}"', '"${13}" "${14}" "${15:-}"'),

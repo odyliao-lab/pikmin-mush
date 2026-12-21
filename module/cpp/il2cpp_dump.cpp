@@ -717,16 +717,16 @@ static void begin_poi_receipt(long long applied) {
 
 static void publish_poi_receipt(PoiReceipt::Action action, long ts) {
     if (action == PoiReceipt::None) return;
-    if (action == PoiReceipt::Revoke) {
-        unlink(g_poi_ready_path);
-        return;
-    }
+    // 0 is a conflict sentinel, never a level or an empty observation.
+    // Revoke the old result even if writing the replacement later fails.
+    if (action == PoiReceipt::Revoke) unlink(g_poi_ready_path);
+    const int witness = action == PoiReceipt::Revoke ? 0 : g_poi.level;
     char tmp[540];
     snprintf(tmp, sizeof(tmp), "%s.%d.tmp", g_poi_ready_path, getpid());
     FILE *f = fopen(tmp, "w");
     if (!f) return;
     int written = fprintf(f, "%lld\t%s\t%d\t%ld\t%d\n",
-                          g_poi.token, g_poi.hex, g_poi.level, ts, getpid());
+                          g_poi.token, g_poi.hex, witness, ts, getpid());
     if (fclose(f) || written < 0 || rename(tmp, g_poi_ready_path)) unlink(tmp);
 }
 
