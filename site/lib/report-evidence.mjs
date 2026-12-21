@@ -41,6 +41,12 @@ export const REPORT_EVIDENCE_SQL = `WITH targets AS (
  WHERE h.verification_batch=? AND NOT EXISTS(SELECT 1 FROM scan_targets t WHERE t.id=h.id)
  ) SELECT t.id AS target_id,t.verification_mushroom_id AS id,t.status,t.lat,t.lng,
  t.verification_kind,t.leased_at,t.completed_at,t.report_tag,m.last_seen AS current_seen,
+ CASE WHEN o.key IS NOT NULL THEN EXISTS(
+   SELECT 1 FROM mushroom_observations y JOIN mushroom_challenges yc ON yc.key=y.challenge_key
+   WHERE y.target_id=t.id AND y.agent_id=t.completed_agent_id
+     AND yc.location_id=t.verification_mushroom_id AND y.level<>o.level
+     AND y.received_at>=CAST((t.leased_at+999)/1000 AS INTEGER)
+     AND y.received_at<=CAST(t.completed_at/1000 AS INTEGER)) ELSE 0 END AS mixed_levels,
  c.key AS challenge_key,c.start_ms,c.first_recorded_at AS discovered_at,
  o.level,o.type,o.challenger_count,o.challenger_capacity,o.finish_ms,o.received_at,
  m.start_ms AS current_start_ms,m.level AS current_level,m.type AS current_type,
@@ -57,7 +63,7 @@ export const REPORT_EVIDENCE_SQL = `WITH targets AS (
  LEFT JOIN mushrooms m ON m.id=t.verification_mushroom_id
  WHERE t.verification_kind IN ('candidate','candidate-giant') ORDER BY t.id`;
 
-export function reportEvidence({report_tag, current_seen, ...row}, now = Date.now()) {
+export function reportEvidence({report_tag, current_seen, mixed_levels, ...row}, now = Date.now()) {
   const completed = row.status === 'completed' &&
     row.leased_at > 0 && row.completed_at >= row.leased_at;
   const raw = completed && /^poi1\/([1-4])\/(\d{10})$/.exec(report_tag ?? '');
@@ -66,7 +72,7 @@ export function reportEvidence({report_tag, current_seen, ...row}, now = Date.no
   const hasUpload = completed && row.received_at != null;
   // A lower-level sighting may disqualify, never qualify. If anything disagrees,
   // neither a stale map entry nor a contradictory upload can decide the result.
-  const conflict = report_tag === 'evidence_conflict' ||
+  const conflict = mixed_levels === 1 || report_tag === 'evidence_conflict' ||
     (raw && (at < Math.floor(row.leased_at/1000) || at > Math.floor(row.completed_at/1000) ||
       (hasUpload && level !== row.level) || (level < 3 && current_seen >= at)));
   const refreshed = hasUpload && !conflict;

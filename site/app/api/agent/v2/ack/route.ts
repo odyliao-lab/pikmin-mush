@@ -23,6 +23,11 @@ export async function POST(request: Request) {
   for (const key of ['poi_receipt','poi_id_hex','poi_level','poi_at','poi_token']) {
     for (const value of url.searchParams.getAll(key)) poiFields.append(key, value);
   }
+  if (poiFields.size && (versions.pendingBytes !== 0 ||
+      ['ok','target_id','job_id','lease','evidence_version','refresh_source','restarts']
+        .some(key => url.searchParams.getAll(key).length !== 1))) {
+    poiFields.set('poi_receipt','conflict');
+  }
   const result = await completeTask(agent, {
     jobId,
     targetId,

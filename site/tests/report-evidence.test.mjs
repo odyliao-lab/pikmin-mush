@@ -59,11 +59,12 @@ test('only a single fresh object on the named leased target can issue a POI rece
  const now=1797800021000;
  const data={poi_receipt:'1',poi_id_hex:'504f492d31',poi_level:'2',poi_at:'1797800010',
    poi_token:'179780000101234567'};
- const input={ok:true,evidence:{version:1,refresh_source:'object'},poiFields:new URLSearchParams(data)};
+ const input={ok:true,evidence:{version:1,refresh_source:'object',restarts:0},poiFields:new URLSearchParams(data)};
  assert.equal(reportPoiHex(t),data.poi_id_hex);
  assert.equal(reportPoiHex({...t,verification_kind:''}),'');
  assert.equal(reportPoiHex({...t,verification_mushroom_id:'x'.repeat(128)}),'');
  assert.equal(reportOutcome(t,input,now),'poi1/2/1797800010');
+ assert.equal(reportOutcome(t,{...input,evidence:{...input.evidence,restarts:1}},now),'evidence_conflict');
  assert.equal(reportOutcome(t,input,t.lease_expires_at+1),'evidence_conflict');
  assert.equal(reportOutcome({...t,id:4567},input,now),'evidence_conflict');
  for(const invalid of [{poi_at:1797800022},{poi_at:1797800000},{poi_id_hex:'504f49'},
@@ -143,5 +144,16 @@ test('new challenge, later full participants and expired records cannot reuse ol
  assert.equal(read().reason,'participants_full');
  db.exec('UPDATE mushrooms SET challenger_count=2,start_ms=2000');assert.equal(read().reason,'challenge_changed');
  db.exec('UPDATE mushrooms SET start_ms=1000,finish_ms=119000');assert.equal(read().reason,'expired');
+ db.close();
+});
+
+test('a later positive never conceals mixed levels within the same target and lease',()=>{
+ const db=fixture();
+ const read=()=>reportEvidence(db.prepare(REPORT_EVIDENCE_SQL).get('batch001','batch001'),120000);
+ db.exec("INSERT INTO mushroom_observations VALUES('older','p/1000',1,'leo',103,4,2,1,35,0)");
+ assert.equal(read().evidence_reason,'evidence_conflict');
+ assert.equal(read().eligible,false);assert.equal(read().refreshed,false);
+ db.exec("UPDATE mushroom_observations SET received_at=99 WHERE key='older'");
+ assert.equal(read().eligible,true);
  db.close();
 });

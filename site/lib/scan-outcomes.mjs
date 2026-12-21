@@ -25,7 +25,7 @@ export function reportOutcome(target, input, now) {
         !(target.leased_at > 0 && now >= target.leased_at && now <= target.lease_expires_at &&
           start >= Math.floor(target.leased_at/1000) && observed >= start &&
           observed <= Math.floor(now/1000) && observed-start <= 180 && now-observed*1000 <= 181000) ||
-        !input.ok || ev?.version !== 1 || ev.refresh_source !== 'object')
+        !input.ok || ev?.version !== 1 || ev.refresh_source !== 'object' || ev.restarts !== 0)
       return 'evidence_conflict';
     return 'poi1/' + level + '/' + at;
   }
