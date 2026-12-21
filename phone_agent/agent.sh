@@ -1056,6 +1056,64 @@ empty_recovery_query() {
     "$TASK_STARTED_AT" "$OBJECT_AT" "$(date +%s)" "$REFRESH_TOKEN" "$BEFORE_SIZE" "$AFTER_SIZE" "$OFFSET"
 }
 
+# POI receipt v1. Only opted-in rechecks supply a fifteenth column.
+# Publish before teleporting, without exposing the lease or auth material.
+prepare_poi_target() {
+  case "$TASK_POI_HEX" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ "${#TASK_POI_HEX}" -le 254 ] && [ "$((${#TASK_POI_HEX} % 2))" = 0 ] || return 1
+  [ "$TASK_TARGET_ID" -gt 0 ] && [ "$TASK_TARGET_ID" -le 99999999 ] || return 1
+  [ "${#REFRESH_TOKEN}" = 18 ] && [ -n "$RECOVERY_BEFORE" ] || return 1
+  [ -d "$APP_FILES" ] && [ ! -L "$APP_FILES" ] || return 1
+  POI_OWNER="$(stat -c %u "$APP_FILES" 2>/dev/null)" || return 1
+  case "$POI_OWNER" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$POI_OWNER" -ge 10000 ] || return 1
+  rm -f "$APP_FILES/poi.ready" "$APP_FILES/poi.target" || return 1
+  (umask 077; set -C; printf '%s\t%s\n' "$REFRESH_TOKEN" "$TASK_POI_HEX" >"$APP_FILES/poi.target") || return 1
+  chown "$POI_OWNER" "$APP_FILES/poi.target" || return 1
+  [ -f "$APP_FILES/poi.target" ] && [ ! -L "$APP_FILES/poi.target" ]
+}
+
+poi_receipt_query() {
+  [ "$DIAG_SOURCE" = object ] && [ "$REFRESH_OK" = 1 ] && [ "$DIAG_RESTARTS" = 0 ] || return 1
+  [ "$OFFSET" = "$AFTER_SIZE" ] && [ "$(pending_upload_bytes)" = 0 ] || return 1
+  [ ! -e "$SCAN_PENDING" ] && [ -n "$RECOVERY_BEFORE" ] || return 1
+  [ "$RECOVERY_BEFORE" = "$(game_process_identity)" ] || return 1
+  POI_PID="${RECOVERY_BEFORE%% *}"
+  [ "$RECOVERY_NATIVE_BEFORE" = "$(printf '%s\t159.5' "$POI_PID")" ] || return 1
+  POI_READY="$APP_FILES/poi.ready"
+  for POI_FILE in "$POI_READY" "$SCAN_READY" "$APP_FILES/poi.target" "$APP_FILES/native.ready"; do
+    [ -f "$POI_FILE" ] && [ ! -L "$POI_FILE" ] || return 1
+  done
+  [ "$(cat "$APP_FILES/poi.target")" = "$(printf '%s\t%s' "$REFRESH_TOKEN" "$TASK_POI_HEX")" ] || return 1
+  # String prefixes avoid loss of precision on 18-digit tokens and numeric IDs.
+  POI_SAMPLE="$(awk -F '\t' -v token="$REFRESH_TOKEN" -v target="$TASK_TARGET_ID" \
+    -v hex="$TASK_POI_HEX" -v pid="$POI_PID" -v started="$TASK_STARTED_AT" -v now="$(date +%s)" '
+    BEGIN {
+      stamp = substr(token,1,10)
+      if (length(token)!=18 || token !~ /^[0-9]+$/ || target<1 || target>99999999 ||
+          "x" substr(token,11) != "x" sprintf("%08d",target) || stamp+0<started || stamp+0>now ||
+          now-stamp>180 || hex !~ /^[0-9a-f]+$/ || length(hex)>254 || length(hex)%2) exit 1
+    }
+    FNR!=1 {exit 1}
+    NF!=5 || "x" $1 != "x" token {exit 1}
+    NR==1 {if ($2!="object" || $5 !~ /^[0-9]+$/ || $5+0<stamp || $5+0>now) exit 1; object=$5}
+    NR==2 {
+      if ("x" $2 != "x" hex || $3 !~ /^[1234]$/ || $4 !~ /^[0-9]+$/ ||
+          $4+0<object || $4+0>now || "x" $5 != "x" pid) exit 1
+      print $3, $4
+    }
+    END {if (NR!=2) exit 1}
+  ' "$SCAN_READY" "$POI_READY" 2>/dev/null)" || return 1
+  set -- $POI_SAMPLE
+  [ "$#" = 2 ] || return 1
+  case "$1" in 3|4) [ "$NEW_ROWS" -gt 0 ] && [ "$NEW_BYTES" -gt 0 ] || return 1 ;; esac
+  [ "$RECOVERY_NATIVE_BEFORE" = "$(cat "$APP_FILES/native.ready")" ] || return 1
+  [ "$RECOVERY_BEFORE" = "$(game_process_identity)" ] && [ "$(pending_upload_bytes)" = 0 ] || return 1
+  [ "$(cat "$POI_READY" 2>/dev/null)" = "$(printf '%s\t%s\t%s\t%s\t%s' "$REFRESH_TOKEN" "$TASK_POI_HEX" "$1" "$2" "$POI_PID")" ] || return 1
+  printf '&poi_receipt=1&poi_id_hex=%s&poi_level=%s&poi_at=%s&poi_token=%s' \
+    "$TASK_POI_HEX" "$1" "$2" "$REFRESH_TOKEN"
+}
+
 execute_scan_task() {
   JOB_ID="$1"
   TASK_TARGET_ID="$2"
@@ -1071,6 +1129,7 @@ execute_scan_task() {
   TASK_LEASE="$2"
   TASK_COUNTRY="$3"
   TASK_CITY="$4"
+  TASK_POI_HEX="${5:-}"
   [ "$TASK_COUNTRY" = "-" ] && TASK_COUNTRY=""
   SCAN_JOB_ID="$JOB_ID"
   SCAN_TARGET_ID="$TASK_TARGET_ID"
@@ -1125,6 +1184,9 @@ execute_scan_task() {
       REFRESH_TOKEN="$(date +%s)$(printf '%05d' $((TASK_TARGET_ID % 100000)))"
     fi
     TELEPORT_VALUE="$TASK_LAT,$TASK_LNG,$REFRESH_TOKEN"
+    if [ -n "$TASK_POI_HEX" ]; then
+      prepare_poi_target || TASK_POI_HEX=""
+    fi
   fi
   if [ "$MAP_REFRESH_EXPERIMENT" = "1" ]; then
     rm -f "$SCAN_READY" "$QUERY_READY"
@@ -1269,9 +1331,14 @@ execute_scan_task() {
   upload_new || true
   RECOVERY_QUERY="$(empty_recovery_query)" || RECOVERY_QUERY=""
   DIAG_QUERY="$DIAG_QUERY$RECOVERY_QUERY"
+  # Never replay a POI witness on pending ACK retry or after a restart.
+  POI_QUERY=""
+  if [ "$MAP_REFRESH_EXPERIMENT" = 1 ] && [ -n "$TASK_POI_HEX" ]; then
+    POI_QUERY="$(poi_receipt_query)" || POI_QUERY=""
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$JOB_ID" "$TASK_TARGET_ID" "$TASK_LEASE" "$NEW_ROWS" "$NEW_BYTES" "$DIAG_QUERY" "$AFTER_SIZE" >"$SCAN_PENDING"
-  if [ "$OFFSET" -ge "$AFTER_SIZE" ] && send_scan_ack "$JOB_ID" "$TASK_TARGET_ID" "$TASK_LEASE" "$NEW_ROWS" "$NEW_BYTES" 1 "$DIAG_QUERY"; then
+  if [ "$OFFSET" -ge "$AFTER_SIZE" ] && send_scan_ack "$JOB_ID" "$TASK_TARGET_ID" "$TASK_LEASE" "$NEW_ROWS" "$NEW_BYTES" 1 "$DIAG_QUERY$POI_QUERY"; then
     rm -f "$SCAN_PENDING"
     TASK_FINISHED_AT="$(date +%s)"
     TASK_ELAPSED=$((TASK_FINISHED_AT - TASK_STARTED_AT))
@@ -1408,7 +1475,7 @@ while true; do
     fi
   fi
   if retry_scan_ack; then
-    TASK="$(auth_curl "$SERVER_URL/api/agent/v2/task" 2>/dev/null)"
+    TASK="$(auth_curl "$SERVER_URL/api/agent/v2/task?poi_receipt=1" 2>/dev/null)"
     if [ -n "$TASK" ]; then
       OLD_IFS="$IFS"
       IFS="$(printf '\t')"
@@ -1417,7 +1484,7 @@ while true; do
       case "$2" in
         target)
           execute_scan_task "$1" "$3" "$4" "$5" "$6" "$7" "$8" "$9" \
-            "${10}" "${11}" "${12}" "${13}" "${14}"
+            "${10}" "${11}" "${12}" "${13}" "${14}" "${15:-}"
           ;;
         pause|wait|'') ;;
         version-mismatch) echo "[scan] version mismatch: $3" ;;
