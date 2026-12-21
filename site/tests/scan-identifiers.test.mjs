@@ -11,7 +11,7 @@ function load(path, dependencies) {
   const exports = {};
   new Script(ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022},
-  }).outputText).runInNewContext({exports, URL, require(name) {
+  }).outputText).runInNewContext({exports, URL, URLSearchParams, require(name) {
     for (const [suffix, value] of Object.entries(dependencies)) if (name.endsWith(suffix)) return value;
     throw Error(name);
   }});

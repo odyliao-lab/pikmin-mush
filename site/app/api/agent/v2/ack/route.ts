@@ -19,6 +19,10 @@ export async function POST(request: Request) {
   const jobId = scanInteger(url.searchParams.get("job_id"));
   const targetId = scanInteger(url.searchParams.get("target_id"));
   if (jobId === null || targetId === null) return plain("invalid_id\n", 400);
+  const poiFields = new URLSearchParams();
+  for (const key of ['poi_receipt','poi_id_hex','poi_level','poi_at','poi_token']) {
+    for (const value of url.searchParams.getAll(key)) poiFields.append(key, value);
+  }
   const result = await completeTask(agent, {
     jobId,
     targetId,
@@ -29,6 +33,7 @@ export async function POST(request: Request) {
     message: (url.searchParams.get("message") ?? "").slice(0, 400),
     outcome: (url.searchParams.get("outcome") ?? "").slice(0, 32),
     evidence: scanEvidence(url.searchParams, versions.pendingBytes),
+    poiFields,
   });
   const status = result === "missing" ? 404 :
     result === "stale" || result === "stop" ? 409 : 200;

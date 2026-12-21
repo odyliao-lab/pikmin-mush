@@ -6,7 +6,7 @@ import { canRollScanCycle, rollScanCycle } from "./target-history.mjs";
 import { buildScanPlan, normalizeScanConfig, COUNTRY_PACK_CATALOG } from "./scan-plans";
 import { currentPowerHold, deferRegularClaim, rotationSlots, ROTATION_SLOTS, qualifiedForSlot } from "./fleet-policy.mjs";
 import { ROTATION_DAYS, rotationWindow } from "./rotation-plan.mjs";
-import { classifyScanOutcome, SCAN_OUTCOME_LABELS } from "./scan-outcomes.mjs";
+import { classifyScanOutcome, reportOutcome, SCAN_OUTCOME_LABELS } from "./scan-outcomes.mjs";
 import {
   HEARTBEAT_SAMPLE_MS, agentHealth, recordAgentEvent, versionCompatibility,
 } from "./metrics";
@@ -652,6 +652,7 @@ export async function completeTask(
     message: string;
     outcome?: string;
     evidence?: Record<string, unknown> | null;
+    poiFields?: URLSearchParams;
   },
 ) {
   const db = runtime().DB;
@@ -670,6 +671,7 @@ export async function completeTask(
   const completedDelta = target.verification_kind ? 0 :
     status === "completed" || status === "failed" ? 1 : 0;
   const outcome = classifyScanOutcome(input);
+  const report = reportOutcome(target, input, now);
   const message = input.ok
     ? `${agent.display_name} 完成 ${target.city}，新增 ${input.rows} 行（${SCAN_OUTCOME_LABELS[outcome]}）`
     : status === "failed"
@@ -679,10 +681,12 @@ export async function completeTask(
       lease_agent_id='', lease_token='', lease_expires_at=0,
       captured_rows=captured_rows+?, captured_bytes=captured_bytes+?,
       error=?, updated_at=?, completed_at=CASE WHEN ? IN ('completed','failed') THEN ? ELSE 0 END,
-      completed_agent_id=CASE WHEN ? IN ('completed','failed') THEN ? ELSE completed_agent_id END
+      completed_agent_id=CASE WHEN ? IN ('completed','failed') THEN ? ELSE completed_agent_id END,
+      verification_result=CASE WHEN verification_kind IN ('candidate','candidate-giant')
+        THEN ? ELSE verification_result END
     WHERE id=? AND status='leased' AND lease_agent_id=? AND lease_token=?`)
     .bind(status, input.rows, input.bytes, input.message, now, status, now,
-      status, agent.id,
+      status, agent.id, report,
       target.id, agent.id, input.leaseToken).run();
   if (!targetUpdate.meta.changes) return "stale" as const;
   await db.batch([
@@ -720,7 +724,8 @@ export async function completeTask(
     agentId: agent.id,
     type: input.ok ? "target_completed" : "target_failed",
     at: now, jobId: job.id, targetId: target.id, rows: input.rows,
-    bytes: input.bytes, durationMs, detail: JSON.stringify({outcome, evidence:input.evidence ?? null, message:input.message.slice(0,160)}),
+    bytes: input.bytes, durationMs, detail: JSON.stringify({outcome, ...(report ? {report} : {}),
+      evidence:input.evidence ?? null, message:input.message.slice(0,160)}),
   });
   if (input.ok && input.rows === 0) {
     await recordAgentEvent({

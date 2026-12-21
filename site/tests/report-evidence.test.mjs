@@ -4,6 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {REPORT_EVIDENCE_SQL,REPORT_CANDIDATES_SQL,reportEvidence} from '../lib/report-evidence.mjs';
 import {archiveAndDeleteTargets} from '../lib/target-history.mjs';
+import {reportOutcome,reportPoiHex} from '../lib/scan-outcomes.mjs';
 
 function fixture() {
  const db=new DatabaseSync(':memory:');
@@ -23,6 +24,7 @@ function fixture() {
  INSERT INTO scan_targets VALUES(1,1,0,'X','candidate','batch001','p','completed',101000,110000,'leo',1,2);
  INSERT INTO mushroom_observations VALUES('o','p/1000',1,'leo',105,3,2,2,35,0);`);
  db.exec(readFileSync(new URL('../drizzle/0022_high_mojo.sql',import.meta.url),'utf8'));
+ db.exec("ALTER TABLE scan_targets ADD COLUMN verification_result TEXT DEFAULT ''; ALTER TABLE mushrooms ADD COLUMN last_seen INTEGER DEFAULT 0; CREATE TABLE scan_agent_events(agent_id TEXT,at INTEGER,target_id INTEGER,job_id INTEGER,event_type TEXT,detail TEXT);");
  db.exec("ALTER TABLE scan_targets ADD COLUMN city TEXT NOT NULL DEFAULT ''; ALTER TABLE scan_target_history ADD COLUMN city TEXT NOT NULL DEFAULT '';");
  return db;
 }
@@ -36,13 +38,76 @@ test('membership is immutable receipt history, not mutated public discovery or s
  db.close();
 });
 
+test('source is attributed to the first exact completed observation only, never an adjacent POI',()=>{
+ const db=fixture();
+ const read=()=>db.prepare(REPORT_CANDIDATES_SQL).get(100,110,'',3,120000).discovery_source;
+ assert.equal(read(),'unknown');
+ db.exec('UPDATE mushroom_challenges SET first_recorded_at=105');
+ assert.equal(read(),'verification');
+ db.exec("UPDATE scan_targets SET verification_mushroom_id='nearby'");
+ assert.equal(read(),'unknown');
+ db.exec("UPDATE scan_targets SET verification_kind=''");
+ assert.equal(read(),'ordinary');
+ db.exec("INSERT INTO mushroom_observations SELECT 'another',challenge_key,1,agent_id,105,3,2,2,35,0 FROM mushroom_observations");
+ assert.equal(read(),'unknown');
+ db.close();
+});
+
+test('only a single fresh object on the named leased target can issue a POI receipt',()=>{
+ const t={id:1234567,verification_kind:'candidate',verification_mushroom_id:'POI-1',
+   leased_at:1797800000123,lease_expires_at:1797800300000};
+ const now=1797800021000;
+ const data={poi_receipt:'1',poi_id_hex:'504f492d31',poi_level:'2',poi_at:'1797800010',
+   poi_token:'179780000101234567'};
+ const input={ok:true,evidence:{version:1,refresh_source:'object'},poiFields:new URLSearchParams(data)};
+ assert.equal(reportPoiHex(t),data.poi_id_hex);
+ assert.equal(reportPoiHex({...t,verification_kind:''}),'');
+ assert.equal(reportPoiHex({...t,verification_mushroom_id:'x'.repeat(128)}),'');
+ assert.equal(reportOutcome(t,input,now),'poi1/2/1797800010');
+ assert.equal(reportOutcome(t,input,t.lease_expires_at+1),'evidence_conflict');
+ assert.equal(reportOutcome({...t,id:4567},input,now),'evidence_conflict');
+ for(const invalid of [{poi_at:1797800022},{poi_at:1797800000},{poi_id_hex:'504f49'},
+     {poi_level:'0'},{poi_level:'5'},{poi_token:'179779999901234567'},{poi_receipt:'0'}]) {
+   assert.equal(reportOutcome(t,{...input,poiFields:new URLSearchParams({...data,...invalid})},now),'evidence_conflict');
+ }
+ assert.equal(reportOutcome(t,{...input,evidence:{version:1,refresh_source:'query'}},now),'evidence_conflict');
+ input.poiFields.append('poi_level','2');
+ assert.equal(reportOutcome(t,input,now),'evidence_conflict');
+ assert.equal(reportOutcome(t,{ok:true,evidence:{refresh_source:'query'}},now),'query_only');
+ assert.equal(reportOutcome(t,{ok:true,evidence:{refresh_source:'timeout'}},now),'refresh_timeout');
+ assert.equal(reportOutcome(t,{ok:true,evidence:{upload_failures:1}},now),'upload_failed');
+ assert.equal(reportOutcome(t,{ok:true},now),'');
+});
+
+test('lower-level witness survives rotation, never qualifies or overrides a conflicting positive',async()=>{
+ const db=fixture();
+ const read=()=>reportEvidence(db.prepare(REPORT_EVIDENCE_SQL).get('batch001','batch001'),1797800030000);
+ db.exec("UPDATE scan_targets SET leased_at=1797800000000,completed_at=1797800020000,verification_result='poi1/2/1797800010'; UPDATE mushroom_observations SET received_at=1797800010");
+ assert.equal(read().evidence_reason,'evidence_conflict');assert.equal(read().eligible,false);
+ db.exec('DELETE FROM mushroom_observations');
+ assert.equal(read().evidence_reason,'observed_nonmatch');assert.equal(read().refreshed,false);
+ assert.equal(read().receipt_level,2);assert.equal(read().receipt_at,1797800010000);
+ db.exec("UPDATE scan_targets SET verification_result='poi1/3/1797800010'");
+ assert.equal(read().evidence_reason,'receipt_missing');assert.equal(read().eligible,false);
+ const adapter={prepare:s=>({bind:(...args)=>()=>db.prepare(s).run(...args)}),batch:async ss=>ss.forEach(f=>f())};
+ await archiveAndDeleteTargets(adapter,1,1797800022000);
+ assert.equal(read().evidence_reason,'unconfirmed');
+ db.exec("INSERT INTO scan_agent_events VALUES('other',1797800020000,1,1,'target_completed','{\"report\":\"poi1/2/1797800010\"}')");
+ assert.equal(read().evidence_reason,'unconfirmed');
+ db.exec("UPDATE scan_agent_events SET agent_id='leo'");
+ assert.equal(read().evidence_reason,'observed_nonmatch');
+ db.exec('UPDATE mushrooms SET last_seen=1797800011');
+ assert.equal(read().evidence_reason,'evidence_conflict');
+ db.close();
+});
+
 test('recent candidate paging uses the discovery range index instead of walking old identities',()=>{
  const db=fixture();
  db.exec(readFileSync(new URL('../drizzle/0029_third_giant_girl.sql',import.meta.url),'utf8'));
  db.exec('BEGIN');
  for(let i=0;i<512;i++){
   const id=`new-${String(i).padStart(4,'0')}`;
-  db.prepare("INSERT INTO mushrooms SELECT ?,1000,3,2,2,35,0,0,'',1,2,1").run(id);
+  db.prepare("INSERT INTO mushrooms SELECT ?,1000,3,2,2,35,0,0,'',1,2,1,0").run(id);
   db.prepare("INSERT INTO mushroom_challenges VALUES(?,?,1000,100,'challenge_start')").run(id,id);
  }
  db.exec('COMMIT');
