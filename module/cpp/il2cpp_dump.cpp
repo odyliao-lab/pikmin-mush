@@ -1138,8 +1138,10 @@ static void hooked_LCUpdate(void *thiz, void *method) {
                     LOGW("[REFRESH] target=%lld ClearCache raised an exception",
                          g_target_token);
                 }
-            } else {
-                LOGW("[REFRESH] target=%lld GmoManager unavailable; Agent will fall back",
+            } else if (!g_map_manager || !g_recalculate_viewports_method) {
+                // Object-readiness profiles can refresh through the viewport below
+                // without installing the legacy GmoManager map-query hook.
+                LOGW("[REFRESH] target=%lld native refresh paths not ready; Agent will fall back",
                      g_target_token);
             }
             LOGI("[TP] SetOverride applied %.7f,%.7f target=%lld",
