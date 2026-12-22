@@ -206,11 +206,15 @@ export async function GET(request: Request) {
   const batch = cleanBatch(new URL(request.url).searchParams.get("batch"));
   if (!batch) return noStoreJson({ error: "invalid batch" }, 400);
   if (new URL(request.url).searchParams.get('contract') === '2') {
+    const profile = new URL(request.url).searchParams.get('profile') || '';
+    if (profile && profile !== 'giant-census-v1') return noStoreJson({error:'invalid census profile'},400);
     const rows = await runtime().DB.prepare(REPORT_EVIDENCE_SQL).bind(batch,batch).all();
     if (!rows.results.length) return noStoreJson({error:'batch not found'},404);
-    const candidates = rows.results.map(row => reportEvidence(row));
+    if (profile && rows.results.some(row => row.verification_kind !== 'candidate-giant'))
+      return noStoreJson({error:'census requires giant candidate targets'},400);
+    const candidates = rows.results.map(row => reportEvidence(row,Date.now(),profile));
     const coordination=await dispatchProof(runtime().DB,batch);
-    return noStoreJson({ok:true,contract:2,batch,candidates,
+    return noStoreJson({ok:true,contract:2,batch,...(profile ? {profile} : {}),candidates,
       coordination,
       complete:coordination?.state!==OPERATOR_CANCELLED&&
         candidates.every(row => ['completed','failed','cancelled'].includes(row.status))});
