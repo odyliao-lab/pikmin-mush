@@ -63,7 +63,19 @@ export const REPORT_EVIDENCE_SQL = `WITH targets AS (
  LEFT JOIN mushrooms m ON m.id=t.verification_mushroom_id
  WHERE t.verification_kind IN ('candidate','candidate-giant') ORDER BY t.id`;
 
-export function reportEvidence({report_tag, current_seen, mixed_levels, ...row}, now = Date.now()) {
+// Explicit controller-only census profile; ordinary reports keep their policy.
+export const GIANT_CENSUS_CANDIDATES_SQL = `WITH recent AS MATERIALIZED (
+ SELECT key,location_id,start_ms,identity_confidence,first_recorded_at
+ FROM mushroom_challenges WHERE first_recorded_at>=? AND first_recorded_at<? AND key>?
+ ) SELECT c.key AS challenge_key,c.location_id AS id,c.start_ms,c.identity_confidence,
+ c.first_recorded_at AS discovered_at,c.first_recorded_at AS first_seen,l.lat,l.lng,
+ 4 AS level,o.type,o.challenger_count,o.challenger_capacity,o.finish_ms
+ FROM recent c JOIN mushroom_locations l ON l.id=c.location_id
+ JOIN mushroom_observations o ON o.key=(SELECT x.key FROM mushroom_observations x
+   WHERE x.challenge_key=c.key AND x.level=4 AND x.received_at<? ORDER BY x.received_at DESC,x.key DESC LIMIT 1)
+ ORDER BY c.key LIMIT 501`;
+
+export function reportEvidence({report_tag, current_seen, mixed_levels, ...row}, now = Date.now(), profile = '') {
   const completed = row.status === 'completed' &&
     row.leased_at > 0 && row.completed_at >= row.leased_at;
   const raw = completed && /^poi1\/([1-4])\/(\d{10})$/.exec(report_tag ?? '');
@@ -87,15 +99,23 @@ export function reportEvidence({report_tag, current_seen, mixed_levels, ...row},
     (row.current_finish_ms > 0 && row.current_finish_ms <= now) || row.invalidated_at > 0 ||
     row.giant_recheck_status === 'invalid';
   const participantsChanged = row.current_count !== count || row.current_capacity !== capacity;
+  const census = profile === 'giant-census-v1' && row.verification_kind === 'candidate-giant';
+  const maximum = census ? 5 : 4;
+  const validCounts = !census || [count,capacity,row.current_count,row.current_capacity].every(Number.isSafeInteger);
+  const full = census && capacity > 0 && row.current_capacity > 0 &&
+    (count >= capacity || row.current_count >= row.current_capacity);
   return {...row, refreshed, evidence_reason,
     receipt_level: raw && !conflict ? level : null,
     receipt_at: raw && !conflict ? Math.max(at*1000,row.leased_at) : null,
     challenger_count: count, challenger_capacity: capacity,
     verified_at: refreshed ? Number(row.received_at) * 1000 : null,
     reason: !refreshed ? 'unconfirmed' : changed ? 'challenge_changed' : expired ? 'expired' :
-      count >= 5 || row.current_count >= 5 ? 'participants_full' :
+      !validCounts ? 'invalid_participant_evidence' :
+      census && participantsChanged ? 'updated_since_verification' :
+      full ? 'participants_full' :
+      count > maximum || row.current_count > maximum ? (census ? 'participants_over_limit' : 'participants_full') :
       participantsChanged ? 'updated_since_verification' : 'observed',
-    eligible: refreshed && !changed && !expired && !participantsChanged && capacity > 0 && count >= 0 && count < 5 &&
-      count <= capacity && row.current_count >= 0 && row.current_count < 5 &&
+    eligible: refreshed && !changed && !expired && !participantsChanged && validCounts && !full && capacity > 0 && count >= 0 && count <= maximum &&
+      count <= capacity && row.current_count >= 0 && row.current_count <= maximum &&
       row.level === (row.verification_kind === 'candidate' ? 3 : 4)};
 }
