@@ -151,6 +151,35 @@ test('qualification excludes untested slots, paused/offline/disabled nodes; fall
 });
 
 
+test('directed points survive preferred-tag drift without escaping ownership or qualification',async t=>{
+  const f=fixture(t);
+  const run=await f.rotation.ensureDailyRotation(f.now);
+  const job=f.sql.prepare('SELECT * FROM scan_jobs WHERE id=?').get(run.job_id);
+  const agent={...f.sql.prepare('SELECT * FROM scan_agents WHERE id=?').get('a0'),
+    region_tags_json:'[]',capabilities_json:'{}'};
+  const pack=plans.ROTATION_DAYS[1].flatMap(r=>r.packs)[0];
+  const preferred=catalog.COUNTRY_PACK_CATALOG.find(p=>p.id===pack).name;
+  agent.region_tags_json=JSON.stringify([preferred]);
+  const [regular,own,foreign]=f.sql.prepare('SELECT id FROM scan_targets WHERE job_id=? ORDER BY id LIMIT 3').all(job.id);
+  f.sql.prepare("UPDATE scan_targets SET status='completed' WHERE job_id=?").run(job.id);
+  const queue=f.sql.prepare("UPDATE scan_targets SET status='queued',country=?,required_agent_id=?,priority=? WHERE id=?");
+  queue.run(preferred,'',0,regular.id);
+  queue.run('日本',agent.id,100,own.id);
+  queue.run(preferred,'a1',200,foreign.id);
+  assert.equal((await f.fleet.candidateTarget(job,agent)).id,own.id,
+    'reserved work must not starve behind a nonempty preferred-country queue');
+  assert.equal((await f.fleet.candidateTarget(job,agent,true)).id,own.id,
+    'fallback still excludes another Agent\'s higher-priority reservation');
+  const restricted={...agent,capabilities_json:'{"rotation_slots":["emea"]}'};
+  assert.equal((await f.fleet.candidateTarget(job,restricted)).id,regular.id,
+    'a reservation does not grant an unqualified country');
+  assert.equal((await f.fleet.candidateTarget(job,restricted,true)).id,regular.id);
+  assert.equal(await f.fleet.candidateTarget(job,{...agent,capabilities_json:'{"rotation_slots":[]}'}),null);
+  f.sql.prepare("UPDATE scan_targets SET status='completed' WHERE id=?").run(own.id);
+  assert.equal((await f.fleet.candidateTarget(job,agent)).id,regular.id,
+    'ordinary preferred-route behavior resumes after reserved work completes');
+});
+
 test('region expansion keeps the current job and lease when Virgo rejoins; next switch redistributes',async t=>{
   const f=fixture(t,6);
   const at=iso=>Date.parse(iso+'+08:00');
