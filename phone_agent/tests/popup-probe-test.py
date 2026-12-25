@@ -35,6 +35,8 @@ for top, bottom in ((856, 909), (931, 987)):
 assert ('danger', '1440', '3120', '720', '1730', 'p21') in templates
 assert ('danger', '1080', '2400', '540', '1288', 'p36') in templates
 assert ('speed', '1080', '2400', '540', '1276', 'p40') in templates
+assert ('speed', '1440', '3120', '720', '1716', 'p51') in templates
+assert [len(groups['p51_'+s]) for s in ('frame','text','button')] == [64,224,176]
 assert len(groups['p40_frame']) == 48
 assert len(groups['p40_text']) == 152
 assert len(groups['p40_button']) == 96
@@ -172,6 +174,21 @@ for kind, sw, sh, sx, sy, prefix in templates:
             for group in ('frame','text','button'):
                 paint(wrong,w,[p for p in groups[prefix+'_'+group] if p[1] < other_h])
             check(wrong, 'unknown')
+    if prefix == 'p51':
+        # Both observed warning lines and the full driver label are required.
+        for rect in ((195,1335,1100,1405),(195,1430,1250,1505),(535,1680,910,1760)):
+            changed = bytearray(data)
+            paint_rect(changed,w,rect,(255,255,255))
+            check(changed,'unknown')
+        # Do not authorize different1440px heights or larger panel translations.
+        for dy in (-25,25):
+            moved=blank(w,h)
+            for g in ('frame','text','button'):paint(moved,w,groups[prefix+'_'+g],dy)
+            check(moved,'unknown')
+        for other_h in (3080,3160):
+            wrong_height=blank(w,other_h)
+            for g in ('frame','text','button'):paint(wrong_height,w,groups[prefix+'_'+g])
+            check(wrong_height,'unknown')
     if prefix == 'p40':
         # Either warning line or the confirmation wording may differ.
         for rect in ((147, 982, 662, 1036), (147, 1053, 662, 1109),
