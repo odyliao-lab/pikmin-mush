@@ -460,30 +460,26 @@ export async function ensureEventSpotCatalogue() {
   await db.batch(catalogueStatements(db,EVENT_SPOT_SEED,CATALOGUE_REVISION,Date.now()));
 }
 
-let schemaReady: Promise<void> | null = null;
+// Cache only completed schema readiness. A pending D1 promise belongs to the
+// request that created it; sharing it across Worker requests can strand another
+// request when the first request's I/O context ends. Concurrent cold requests
+// perform their own cheap probe/idempotent migration and retry failures locally.
+let schemaReady = false;
 
 export async function ensureSchema() {
-  if (schemaReady) return schemaReady;
-  const attempt = (async () => {
-    const db = runtime().DB;
-    if (await probeSchema(db)) {
-      columnsPatched = true;
-    } else {
-      await initializeSchema();
-    }
-    // This table was added after the original schema probe. Keep it as a
-    // separate idempotent migration so healthy production databases receive it
-    // without forcing a broad schema reinitialization.
-    await ensureCopyAuditSchema(db);
-    // Catalogue seeding belongs only to the event-spots route, not scan uploads.
-  })();
-  schemaReady = attempt;
-  try {
-    await attempt;
-  } catch (error) {
-    if (schemaReady === attempt) schemaReady = null;
-    throw error;
+  if (schemaReady) return;
+  const db = runtime().DB;
+  if (await probeSchema(db)) {
+    columnsPatched = true;
+  } else {
+    await initializeSchema();
   }
+  // This table was added after the original schema probe. Keep it as a
+  // separate idempotent migration so healthy production databases receive it
+  // without forcing a broad schema reinitialization.
+  await ensureCopyAuditSchema(db);
+  // Do not memoize an incomplete or failed attempt, or a request-owned Promise.
+  schemaReady = true;
 }
 
 export function safeEqual(a: string, b: string) {
