@@ -16,6 +16,8 @@ const CATALOG_PAGE_ROWS = 1500;
 export const ARCHIVE_BATCH_ROWS = 5000;
 export const ARCHIVE_BATCH_BYTES = 2 * 1024 * 1024;
 const LOCK_MS = 300000;
+// Local admission limit, not a D1 quota. Check only between statements.
+const GC_SQL_BUDGET_MS = 2000;
 const JOB_ARCHIVE_FORMAT = 'scan-job-chunks-v1';
 const JOB_CHUNK_TABLE = 'scan_jobs:chunks:v1';
 const JOB_INPUT_BYTES = 900000;
@@ -52,12 +54,12 @@ export const RULES = [
       AND NOT EXISTS (SELECT 1 FROM scan_logs l WHERE l.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_target_history h WHERE h.job_id=scan_jobs.id)
       AND NOT EXISTS (SELECT 1 FROM scan_rotation_runs r WHERE r.job_id=scan_jobs.id)`},
-  {table:'mushroom_challenges',key:'key',time:'first_recorded_at',days:RETENTION_DAYS,batch:1000,bindings:2,catalog:true,
+  {table:'mushroom_challenges',key:'key',time:'first_recorded_at',days:RETENTION_DAYS,scale:1000,batch:1000,bindings:2,catalog:true,
     where:`first_recorded_at<? AND last_observed_at<?
       AND NOT EXISTS (SELECT 1 FROM mushroom_observations o WHERE o.challenge_key=mushroom_challenges.key)
       AND NOT EXISTS (SELECT 1 FROM mushrooms m WHERE m.id=mushroom_challenges.location_id
         AND COALESCE(m.start_ms,0)=mushroom_challenges.start_ms)`},
-  {table:'mushroom_locations',key:'id',textKey:true,time:'last_recorded_at',days:RETENTION_DAYS,batch:500,catalog:true,
+  {table:'mushroom_locations',key:'id',textKey:true,time:'last_recorded_at',days:RETENTION_DAYS,scale:1000,batch:500,catalog:true,
     where:`last_recorded_at<?
       AND NOT EXISTS (SELECT 1 FROM mushroom_challenges c WHERE c.location_id=mushroom_locations.id)
       AND NOT EXISTS (SELECT 1 FROM mushrooms m WHERE m.id=mushroom_locations.id)`},
@@ -315,33 +317,47 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
       WHERE name=? AND last_run_at>? AND last_run_at<>history_retention_lock.last_started_at)`)
     .bind(owner,now+LOCK_MS,now,now,LEASE,now-LOCK_MS).run();
   if(!claim.meta.changes)return {...await readHistoryRetention(db,now),busy:true};
-  await db.prepare('UPDATE maintenance_state SET last_run_at=? WHERE name=?').bind(now,LEASE).run();
-  let runStage='policy',failed=false,totalDeleted=0,backupDeleted=0;
+  let runStage='start',failed=false,totalDeleted=0,backupDeleted=0,gcMs=0,gcBatches=0,gcTimed=0;
+  const gcProgress=()=>({gcBatches,gcDeleted:backupDeleted,
+    gcMs:gcTimed===gcBatches?Math.round(gcMs):null,elapsedMs:clock()-began});
   const owned=async()=>!!await db.prepare('SELECT id FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?')
     .bind(owner,clock()).first();
   try {
+    const start=await db.prepare(`UPDATE maintenance_state SET last_run_at=? WHERE name=?
+      AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`)
+      .bind(now,LEASE,owner,clock()).run();
+    if(start.meta.changes!==1)throw Error('retention lease lost');
+    runStage='policy';
     const initial=await readHistoryRetention(db,now);
     const dryRun=initial.mode==='dry_run';
     const catchUp=!dryRun&&(options.catchUp===true||initial.pendingTotal>CATCH_UP_TARGET);
     const maxRows=catchUp?CATCH_UP_ROWS:ROUTINE_ROWS;
     const maxMs=Math.min(options.maxMs??8000,8000);
-    const inBudget=()=>clock()-began<maxMs;
+    // Reserve time for inventory and the receipt after expensive D1 writes.
+    // D1 statement time is separate from the existing wall-clock admission cap.
+    const inBudget=()=>clock()-began<maxMs && gcMs<GC_SQL_BUDGET_MS;
     const depleted=new Set(),columns=new Map(),deleted=new Map(),tableErrors=new Map(),catalogPages=new Map();
     const collectExpiredBackups=async()=>{
       runStage='backup_expiry';
       while(totalDeleted+backupDeleted<maxRows&&inBudget()) {
         const gcRows=Math.min(500,maxRows-totalDeleted-backupDeleted);
-        const expiry=await db.prepare(`DELETE FROM retention_backups WHERE (table_name,row_key) IN
-          (SELECT table_name,row_key FROM (
-            SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_archived_idx
+        // Both date indexes carry rowid. Deduplicate integers without fetching
+        // the recovery payload or sorting composite text keys. Never persist rowid.
+        const expiry=await db.prepare(`DELETE FROM retention_backups WHERE rowid IN
+          (SELECT rowid FROM (
+            SELECT rowid FROM (SELECT rowid FROM retention_backups INDEXED BY retention_backups_archived_idx
               WHERE archived_at<=? ORDER BY archived_at LIMIT ?)
             UNION
-            SELECT table_name,row_key FROM (SELECT table_name,row_key FROM retention_backups INDEXED BY retention_backups_expiry_idx
+            SELECT rowid FROM (SELECT rowid FROM retention_backups INDEXED BY retention_backups_expiry_idx
               WHERE expires_at<=? ORDER BY expires_at LIMIT ?)
           ) LIMIT ?)
           AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`)
           .bind(now-BACKUP_MS,gcRows,now,gcRows,gcRows,owner,clock()).run();
-        const collected=Number(expiry.meta.changes||0);
+        const collected=expiry.meta.changes;
+        if(!Number.isSafeInteger(collected)||collected<0||collected>gcRows)throw Error('invalid GC receipt');
+        const duration=expiry.meta.timings?.sql_duration_ms ?? expiry.meta.duration;
+        if(Number.isFinite(duration)&&duration>=0){gcMs+=duration;gcTimed++;}
+        gcBatches++;
         backupDeleted+=collected;
         if(collected<gcRows)break;
       }
@@ -391,7 +407,10 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
     // Avoid bunching daily full-table censuses on the same request.
     let censusAvailable=true;
     for(const rule of inventory) {
-      if(!deleted.has(rule.table)&&!(rule.managed==='backup'&&backupDeleted>0)&&!inBudget())continue;
+      // A full GC pass should not also scan every unrelated live table.
+      if(!deleted.has(rule.table)&&!(rule.managed==='backup'&&backupDeleted>0)&&
+        (!inBudget()||(backupDeleted===maxRows&&initial.pendingTotal>expiredPending)))continue;
+      runStage=rule.managed==='backup'?'backup_inventory':'inventory';
       if(!await owned())throw Error('retention lease lost');
       let stage='inventory';
       try {
@@ -412,7 +431,16 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
             ? 'scan_targets INDEXED BY scan_targets_retention_idx' : identifier(rule.table);
           const page=rule.catalog?(catalogPages.get(rule.table)??await catalogPage(db,rule)):null;
           const window=page?catalogRange(identifier(rule.key),page):null;
-          const row=await db.prepare(rule.boundedCount
+          // Stream the age index up to the cap. Only if it falls short,
+          // include earlier deadlines, excluding rows already counted by age.
+          const row=rule.managed==='backup'
+            ? await db.prepare(`SELECT COUNT(*) AS count,MIN(archived_at) AS oldest FROM (
+                SELECT archived_at FROM retention_backups INDEXED BY retention_backups_archived_idx WHERE archived_at<=?
+                UNION ALL
+                SELECT archived_at FROM retention_backups INDEXED BY retention_backups_expiry_idx
+                WHERE expires_at<=? AND archived_at>? LIMIT ${CATCH_UP_TARGET+1})`)
+                .bind(...p.args,p.args[0]).first()
+            : await db.prepare(rule.boundedCount
             ? `SELECT COUNT(*) AS count,MIN(${time}) AS oldest FROM (
                 SELECT ${time} FROM ${source} WHERE ${p.sql} LIMIT ${CATCH_UP_TARGET+1})`
             : `SELECT COUNT(*) AS count,MIN(${time}) AS oldest FROM ${source}
@@ -442,18 +470,27 @@ export async function runHistoryRetention(db, now=Date.now(), options={}) {
     const recoveryRows=totalDeleted?Number((await db.prepare('SELECT COUNT(*) AS n FROM retention_backups WHERE archived_at=?').bind(now).first()).n):0;
     if(recoveryRows<totalDeleted)throw Error('retention recovery count mismatch');
     runStage='state';
-    await db.prepare(`UPDATE maintenance_state SET pending=?,last_deleted=?,
+    const receipt=await db.prepare(`UPDATE maintenance_state SET pending=?,last_deleted=?,
       last_succeeded_at=CASE WHEN ? THEN last_succeeded_at ELSE ? END,last_failed_at=CASE WHEN ? THEN ? ELSE last_failed_at END,
       consecutive_failures=CASE WHEN ? THEN consecutive_failures+1 ELSE 0 END,last_duration_ms=?,last_failure_stage=?
       WHERE name=? AND last_run_at=? AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=? AND expires_at>?)`)
       .bind(pending,totalDeleted,failed?1:0,now,failed?1:0,now,failed?1:0,clock()-began,failed?'tables':'',LEASE,now,owner,clock()).run();
-    return {...await readHistoryRetention(db,now),busy:false,run:{profile:catchUp?'catch_up':'routine',deleted:totalDeleted,expiredBackupsDeleted:backupDeleted,recoveryRows,maxRows}};
+    if(receipt.meta.changes!==1)throw Error('retention lease lost');
+    runStage='readback';
+    return {...await readHistoryRetention(db,now),busy:false,run:{profile:catchUp?'catch_up':'routine',deleted:totalDeleted,expiredBackupsDeleted:backupDeleted,recoveryRows,maxRows,...gcProgress()}};
   }catch(error) {
     failed=true;
-    try {await db.prepare(`UPDATE maintenance_state SET last_failed_at=?,consecutive_failures=consecutive_failures+1,
+    let failureRecorded=false;
+    try {const recording=await db.prepare(`UPDATE maintenance_state SET last_failed_at=?,consecutive_failures=consecutive_failures+1,
       last_failure_stage=?,last_duration_ms=? WHERE name=? AND last_run_at=?
       AND EXISTS(SELECT 1 FROM history_retention_lock WHERE id=1 AND owner=?)`)
-      .bind(now,runStage,clock()-began,LEASE,now,owner).run();}catch { /* retain prior success */ }
+      .bind(now,runStage,clock()-began,LEASE,now,owner).run();
+      failureRecorded=recording.meta.changes===1;
+    }catch { /* retain prior success */ }
+    // A D1 overload can reject both the original query and failure accounting.
+    // Keep only fixed labels and acknowledged progress outside that database.
+    options.onFailure?.({step:runStage,failureRecorded,overloaded:/D1 DB is overloaded/i.test(String(error?.message)),
+      ...gcProgress()});
     throw error;
   }finally {
     // Failed passes retain the five-minute backoff; only successful owners release early.

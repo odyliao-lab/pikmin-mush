@@ -24,11 +24,14 @@ function routeFixture(options = {}) {
   class Clock extends Date { static now() { return options.now ?? NOW; } }
   const exports = {};
   new Script(code).runInNewContext({exports, Date: Clock,
-    console: {warn: line => logs.push(JSON.parse(line))},
+    console: {warn: line => logs.push(JSON.parse(line)), error: line => logs.push(JSON.parse(line))},
     fetch() { throw Error('NETWORK_FORBIDDEN'); },
     require(path) {
       if (path.endsWith('/history-retention.mjs')) return {
-        runHistoryRetention: async () => { fail('history_run'); return history; },
+        runHistoryRetention: async (_db,_now,opts) => {
+          if(options.detail)opts.onFailure(options.detail);
+          fail('history_run'); return history;
+        },
         readHistoryRetention: async () => history,
       };
       if (path.endsWith('/upload-pending.mjs')) return {pendingUploadState};
@@ -125,4 +128,19 @@ test('authentication precedes diagnostics and unrecognized event headers are not
   const f = routeFixture({fail: 'mushroom_run'});
   assert.equal((await (await f.post('PRIVATE_EVENT')).json()).maintenanceFailure.source, 'unknown');
   assert.doesNotMatch(JSON.stringify(f.logs), /PRIVATE_/);
+});
+
+test('history failure detail is safe when database failure accounting is unavailable',async()=>{
+  const detail={step:'backup_expiry',overloaded:true,failureRecorded:false,
+    gcBatches:1,gcDeleted:500,gcMs:380,elapsedMs:700};
+  const f=routeFixture({fail:'history_run',detail:{...detail,sql:'PRIVATE_SQL'}});
+  const response=await f.post();
+  assert.equal(response.status,503);
+  assert.deepEqual((await response.json()).maintenanceFailure.historyDetail,detail);
+  assert.deepEqual(f.logs[0].historyDetail,detail);
+  assert.equal(f.writes(),0);
+  const bad=routeFixture({fail:'history_run',detail:{step:'PRIVATE_STEP',gcMs:'PRIVATE_TIME'}});
+  const body=await (await bad.post()).json();
+  assert.equal(body.maintenanceFailure.historyDetail.step,'unknown');
+  assert.doesNotMatch(JSON.stringify([body,bad.logs,f.logs]),/PRIVATE_/);
 });
