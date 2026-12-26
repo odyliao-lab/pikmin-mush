@@ -150,7 +150,7 @@ test("includes durable multi-agent leases, v2 protocol routes, and migrations", 
   assert.match(schema, /scanTargets/);
   assert.match(cloud, /CREATE TABLE IF NOT EXISTS scan_jobs/);
   assert.match(cloud, /async function probeSchema/);
-  assert.match(cloud, /let schemaReady: Promise<void> \| null = null/);
+  assert.match(cloud, /let schemaReady = false/);
   assert.match(cloud, /transient D1 failure must fail this request/);
   assert.match(cloud, /ADMIN_EMAILS/);
   assert.match(plan, /COUNTRY_PACK_CATALOG/);
