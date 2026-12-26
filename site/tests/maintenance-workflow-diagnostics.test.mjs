@@ -248,3 +248,14 @@ test('shell captures fractional request start immediately before the unchanged b
   assert.match(workflow, /REQUEST_STARTED_AT="\$request_started_at" HTTP_STATUS=/);
   assert.doesNotMatch(workflow, /--retry/);
 });
+
+test('503 history diagnostics allow only known fields and steps', () => {
+  const detail = {step:'backup_expiry', overloaded:true, failureRecorded:false,
+    gcBatches:2, gcDeleted:1000, gcMs:900, elapsedMs:1001};
+  const parse = d => runFailure({body:{maintenanceFailure:{stage:'history_run',historyDetail:d}}}).failure.historyDetail;
+  assert.deepEqual(parse({...detail,extra:'PRIVATE_DATA'}),detail);
+  const bad=parse({step:'PRIVATE_TEXT',gcMs:-1,overloaded:1});
+  assert.equal(bad.step,'unknown');
+  assert.equal(bad.gcMs,null);
+  assert.equal(bad.overloaded,null);
+});

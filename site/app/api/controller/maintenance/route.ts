@@ -81,6 +81,7 @@ export async function POST(request: Request) {
   const event = request.headers.get('x-maintenance-event');
   const source = ['schedule', 'cloudflare-cron', 'workflow_dispatch'].includes(event ?? '') ? event : 'unknown';
   let stage = 'schema', reason = 'exception', sourceReceiptRecorded = false;
+  let historyDetail: Record<string, unknown> | undefined;
   let completed: Awaited<ReturnType<typeof runMushroomRetention>> | undefined;
   let history: Awaited<ReturnType<typeof runHistoryRetention>> | undefined;
   try {
@@ -95,7 +96,19 @@ export async function POST(request: Request) {
       : completed.consecutiveFailures > 0 ? 'recorded_failure' : '';
     if (reason) throw new Error('mushroom receipt rejected');
     stage = 'history_run'; reason = 'exception';
-    history = await runHistoryRetention(runtime().DB);
+    history = await runHistoryRetention(runtime().DB, Date.now(), {
+      onFailure(detail: Record<string, unknown>) {
+        const steps = ['start', 'policy', 'backup_expiry', 'archive_and_delete', 'inventory',
+          'backup_inventory', 'backlog', 'recovery_count', 'state', 'readback'];
+        historyDetail = {
+          step: typeof detail.step === 'string' && steps.includes(detail.step) ? detail.step : 'unknown',
+          overloaded: detail.overloaded === true,
+          failureRecorded: detail.failureRecorded === true,
+          gcBatches: diagnosticNumber(detail.gcBatches), gcDeleted: diagnosticNumber(detail.gcDeleted),
+          gcMs: diagnosticNumber(detail.gcMs), elapsedMs: diagnosticNumber(detail.elapsedMs),
+        };
+      },
+    });
     stage = 'history_receipt';
     const now = Date.now();
     reason = !Number.isFinite(history.lastSucceededAt) || history.lastSucceededAt <= 0 ? 'invalid_timestamp'
@@ -123,6 +136,7 @@ export async function POST(request: Request) {
     // Fixed stages and numeric receipt summaries only: never exception messages,
     // request headers, database rows, remote bodies, URLs, or credentials.
     const maintenanceFailure = {
+      ...(historyDetail ? {historyDetail} : {}),
       stage, reason, source, attemptedAtMs, observedAtMs: Date.now(), sourceReceiptRecorded,
       mushroomLastRunAt: diagnosticNumber(completed?.lastRunAt),
       mushroomLastSucceededAt: diagnosticNumber(completed?.lastSucceededAt),
@@ -132,7 +146,9 @@ export async function POST(request: Request) {
       historyConsecutiveFailures: diagnosticNumber(history?.consecutiveFailures),
       historyBusy: typeof history?.busy === 'boolean' ? history.busy : null,
     };
-    console.warn(JSON.stringify({event: 'maintenance_request_failed', ...maintenanceFailure}));
+    const diagnostic = JSON.stringify({event: 'maintenance_request_failed', ...maintenanceFailure});
+    if (historyDetail) console.error(diagnostic);
+    else console.warn(diagnostic);
     try { await checkMaintenanceHealth(); } catch { /* caller records failed request */ }
     return noStoreJson({ error: "maintenance failed", maintenanceFailure }, 503);
   }

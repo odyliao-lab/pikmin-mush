@@ -186,6 +186,14 @@ jobs:
                       'historyLastRunAtMs', 'historyLastSucceededAtMs', 'historyConsecutiveFailures')},
                   **{key: boolean(failure, key) for key in ('sourceReceiptRecorded', 'historyBusy')},
               }
+              detail = failure.get('historyDetail')
+              if diagnostic['stage'] == 'history_run' and isinstance(detail, dict):
+                  diagnostic['historyDetail'] = {
+                      'step': choice(detail, 'step', ('start', 'policy', 'backup_expiry', 'archive_and_delete',
+                          'inventory', 'backup_inventory', 'backlog', 'recovery_count', 'state', 'readback')),
+                      **{key: boolean(detail, key) for key in ('overloaded', 'failureRecorded')},
+                      **{key: number(detail, key) for key in ('gcBatches', 'gcDeleted', 'gcMs', 'elapsedMs')},
+                  }
               print('maintenanceFailure', json.dumps(diagnostic, sort_keys=True))
               message = '【蘑菇清理連線異常】GitHub 無法取得清理成功回報；請檢查站台或憑證，不能假設備援正常。'
           if os.environ.get('SCHEDULE') == '13 * * * *' and message:
