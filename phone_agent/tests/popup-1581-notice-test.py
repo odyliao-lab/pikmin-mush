@@ -10,6 +10,8 @@ assert {(kind,w,h,x,y) for w,h,x,y,q,kind in templates}=={
     ('dashboard',1080,2400,540,2165),
 }
 binary=(root/'bin/popup-probe-1581-notice').read_bytes()
+assert binary[:6]==b'\x7fELF\x02\x01' and struct.unpack_from('<H',binary,18)[0]==183
+assert {q for w,h,x,y,q,kind in templates if kind=='announcement' and h==2400}=={'p15812400','p15952400'}
 for name,points in groups.items():assert b''.join(struct.pack('<5i',*p) for p in points) in binary,'stale package: '+name
 
 def fixture(t,excluded=(),corrupt=None,other_height=None):
@@ -49,6 +51,18 @@ for t in templates:
  check(fixture(t,other_height=2600),'unknown')
  check(positive[:-1],'unknown');check(positive+b'x','unknown')
 check(b'','unknown')
+# Reject partial notices and other calls to action, even with a valid close X.
+new=next(t for t in templates if t[4]=='p15952400')
+for box in [(490,650,590,710),(120,1248,515,1299),(120,1335,690,1440),
+            (403,1516,679,1562),(65,2125,145,2205)]:
+ data=bytearray(fixture(new))
+ x0,y0,x1,y1=box
+ for row in range(y0,y1):
+  start=16+(row*1080+x0)*4
+  data[start:start+(x1-x0)*4]=bytes([180,180,180,255])*(x1-x0)
+ check(data,'unknown')
+# A different height with the same visible anchors must not match.
+check(fixture(new,other_height=2160)[:16+1080*2160*4],'unknown')
 for argument in sys.argv[2:]:
  role,filename=argument.split('=',1);data=pathlib.Path(filename).read_bytes();w,h,_,_=struct.unpack_from('<4I',data)
  expected='unknown'
