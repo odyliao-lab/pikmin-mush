@@ -39,15 +39,17 @@ popup_daily_backup() {
   [ -d "$MODDIR" ] && [ ! -L "$MODDIR" ]
   [ -s "$MODDIR/config" ] && [ ! -L "$MODDIR/config" ]
   [ -s "$OFFSET_FILE" ] && [ -f "$TSV" ] && [ ! -L "$TSV" ]
-  POPUP_ROOT=/data/adb/pikmin-ops
+  POPUP_ROOT=/data/adb/pikmin-popup-snapshots
   [ ! -L "$POPUP_ROOT" ]
   POPUP_FREE=$(df -Pk /data | awk 'NR==2 {print $4}')
   POPUP_NEED=$((4 * ($(du -sk "$MODDIR" | awk '{print $1}') + $(stat -c %s "$TSV") / 1024 + 1) + 262144))
-  [ "$POPUP_FREE" -ge "$POPUP_NEED" ]
+  [ "$POPUP_FREE" -ge "$((POPUP_NEED + 5242880))" ] # retain 5 GiB for live data
   POPUP_B="$POPUP_ROOT/$(date +%s)-daily-recap-$$"
   [ ! -e "$POPUP_B" ]
   mkdir -p "$POPUP_B/payload/game" "$POPUP_B/verified"
   chmod 700 "$POPUP_ROOT" "$POPUP_B" "$POPUP_B/payload" "$POPUP_B/payload/game" "$POPUP_B/verified"
+  # Clean only this attempt if copying or verification fails.
+  trap '[ -z "$POPUP_B" ] || rm -rf "$POPUP_B"' EXIT
   cp -a "$MODDIR" "$POPUP_B/payload/module"
   # Read offset before copying the append-only TSV. This is a live snapshot,
   # not an atomic database snapshot; its copied offset must fit its copied TSV.
@@ -71,7 +73,28 @@ popup_daily_backup() {
   (cd "$POPUP_B/verified/payload"; sha256sum -c ../manifest.sha256 >/dev/null)
   [ "$(stat -c %u:%a "$POPUP_B")" = 0:700 ]
   [ "$(stat -c %u:%a "$POPUP_B/snapshot.tar")" = 0:600 ]
-  printf '%s\n' "$POPUP_B"
+  sha256sum "$POPUP_B/snapshot.tar" >"$POPUP_B/archive.sha256"
+  # Payload and verification trees duplicate the sealed archive.
+  rm -rf "$POPUP_B/payload" "$POPUP_B/verified"
+  : >"$POPUP_B/complete"
+  chmod 600 "$POPUP_B/manifest.sha256" "$POPUP_B/archive.sha256" "$POPUP_B/complete"
+  POPUP_DONE="$POPUP_B"
+  POPUP_B=''
+  # Only rotate completed operational snapshots in this dedicated root.
+  # Keep full application/account recovery archives in their existing root.
+  for POPUP_OLD in "$POPUP_ROOT"/*-daily-recap-*; do
+    [ "$POPUP_OLD" != "$POPUP_DONE" ] || continue
+    [ -d "$POPUP_OLD" ] && [ ! -L "$POPUP_OLD" ] || continue
+    [ "$(readlink -f "$POPUP_OLD")" = "$POPUP_OLD" ] || continue
+    POPUP_NAME="${POPUP_OLD##*/}"
+    POPUP_TIME="${POPUP_NAME%%-daily-recap-*}" POPUP_PID="${POPUP_NAME##*-daily-recap-}"
+    case "$POPUP_TIME:$POPUP_PID" in *[!0-9:]*|:*|*:) continue;; esac
+    [ "$POPUP_NAME" = "$POPUP_TIME-daily-recap-$POPUP_PID" ] || continue
+    [ -f "$POPUP_OLD/complete" ] && [ -f "$POPUP_OLD/snapshot.tar" ] &&
+      [ -s "$POPUP_OLD/archive.sha256" ] || continue
+    rm -rf "$POPUP_OLD"
+  done
+  printf '%s\n' "$POPUP_DONE"
 DAILY_BACKUP
 }
 
