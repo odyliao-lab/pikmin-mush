@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
 #ifndef PIKMIN_1581_ANNOUNCEMENT
         if ((t->text == p26_text || t->text == p27_text ||
              t->text == p36_text || t->text == p39_text || t->text == p40_text ||
-             t->text == p41_text || t->text == p42_text || t->text == p46_text || t->text == p47_text || t->text == p48_text || t->text == p49_text || t->text == p50_text) &&
+             t->text == p41_text || t->text == p42_text || t->text == p46_text || t->text == p47_text || t->text == p48_text || t->text == p49_text || t->text == p50_text || t->text == p51_text) &&
             t->height != (int)h[1]) continue;
 #endif
         int fixed = !strcmp(t->kind, "dashboard") ||
