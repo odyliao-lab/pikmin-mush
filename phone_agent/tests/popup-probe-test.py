@@ -108,6 +108,12 @@ assert [len(groups['p51_'+g]) for g in ('frame','text','button')] == [48,160,128
 assert sum(1340 <= y < 1415 and max(rgb) <= 145 for x,y,*rgb in groups['p51_text']) == 56
 assert sum(1440 <= y < 1505 and max(rgb) <= 145 for x,y,*rgb in groups['p51_text']) == 64
 assert all(425 <= x < 1018 and 1620 <= y < 1805 for x,y,*rgb in groups['p51_button'])
+# This dashboard variant only samples public navigation text and the compass.
+assert ('dashboard', '1440', '3120', '720', '2890', 'p52') in templates
+assert groups['p52_frame'] == groups['p32_frame']
+assert groups['p52_button'] == groups['p32_button']
+assert len(groups['p52_text']) == 128
+assert all(165 <= y < 248 for x,y,*rgb in groups['p52_text'])
 remote = len(sys.argv) == 3
 adb = [os.environ.get('ADB', 'adb'), '-s', sys.argv[2]] if remote else []
 tmp = tempfile.TemporaryDirectory()
@@ -165,7 +171,7 @@ for kind, sw, sh, sx, sy, prefix in templates:
     for group in ('frame','text'):
         paint(missing_button,w,groups[prefix+'_'+group])
     check(missing_button, 'unknown')
-    if prefix in ('p41','p42','p43','p44','p45','p46','p47','p48','p49','p50','p51'):
+    if prefix in ('p41','p42','p43','p44','p45','p46','p47','p48','p49','p50','p51','p52'):
         # Each imported calibration must reject an altered caption, not merely
         # recognize its panel. Test both halves independently as well.
         points = groups[prefix+'_text']
