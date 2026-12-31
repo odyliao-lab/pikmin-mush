@@ -1,0 +1,17 @@
+{
+  "base_commit": "405bda8d5c694458856bd1b07e56cc32b3c13ee1",
+  "base_probe_sha256": "b83cce278cd37298e1bbadb08ff649db2f1f1c1cbe2d025d0e95d98baa59d977",
+  "added_templates": [
+    "p53",
+    "p54"
+  ],
+  "preserved_base_groups": 111,
+  "artifacts": {
+    "popup-probe-libra": "f20d2cca5dae28b9f477a71327e06c13f6e73ac41039305b31742d0bbf85f79c",
+    "popup-probe-libra-x86_64": "c3473adb9fa567d30c13bc78978b32b491112ab7c3b2b36e8cea76d1295ecfa3"
+  },
+  "generated_source_sha256": {
+    "popup-probe.c": "60a6bc0ccc7a539a47117dd66029b512db5abf159c22f5e60c422018b572c9da",
+    "popup-templates.h": "c4d9724bc046a8f1bed430f0c3972720854bd014fb628efdc831b6d73d6600c2"
+  }
+}
